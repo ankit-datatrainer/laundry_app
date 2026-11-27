@@ -1,4 +1,4 @@
-import type { Address, CardBrand, OrderStatus, ServiceCategory, Slot, Unit } from './types';
+import type { Address, CardBrand, OnlineMethod, OrderStatus, PaymentStatus, ServiceCategory, Slot, Unit } from './types';
 
 export const money = (cents: number) => {
   const neg = cents < 0;
@@ -117,6 +117,7 @@ export const STATUS_META: Record<
   OrderStatus,
   { label: string; customer: string; partner: string; icon: string; tone: 'info' | 'success' | 'warning' | 'danger' | 'neutral' }
 > = {
+  awaiting_payment: { label: 'Waiting for payment', customer: 'Finish paying to send your order to the laundry', partner: 'Waiting for payment', icon: 'card-outline', tone: 'warning' },
   placed: { label: 'Order placed', customer: 'Waiting for the laundry to confirm', partner: 'New request', icon: 'receipt-outline', tone: 'warning' },
   confirmed: { label: 'Confirmed', customer: 'Your pickup is scheduled', partner: 'Awaiting pickup', icon: 'checkmark-circle-outline', tone: 'info' },
   driver_to_pickup: { label: 'Driver on the way', customer: 'Your driver is heading to you', partner: 'Driver heading to customer', icon: 'car-outline', tone: 'info' },
@@ -132,7 +133,33 @@ export const STATUS_META: Record<
 export const STATUS_FLOW: OrderStatus[] = ['placed', 'confirmed', 'driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered'];
 
 export const isActive = (s: OrderStatus) => s !== 'delivered' && s !== 'cancelled' && s !== 'declined';
-export const canCancel = (s: OrderStatus) => s === 'placed' || s === 'confirmed';
+export const canCancel = (s: OrderStatus) => s === 'awaiting_payment' || s === 'placed' || s === 'confirmed';
+
+/** How each payment state reads to the customer (and to admins, who see the same words). */
+export const PAYMENT_META: Record<PaymentStatus, { label: string; tone: 'info' | 'success' | 'warning' | 'danger' | 'neutral'; icon: string }> = {
+  none: { label: 'No payment', tone: 'neutral', icon: 'card-outline' },
+  pending: { label: 'Waiting for payment', tone: 'warning', icon: 'time-outline' },
+  failed: { label: 'Payment failed', tone: 'danger', icon: 'alert-circle-outline' },
+  authorized: { label: 'Hold placed', tone: 'info', icon: 'lock-closed-outline' },
+  paid: { label: 'Paid', tone: 'success', icon: 'checkmark-circle-outline' },
+  balance_due: { label: 'Balance due', tone: 'danger', icon: 'alert-circle-outline' },
+  partially_refunded: { label: 'Partly refunded', tone: 'info', icon: 'return-down-back-outline' },
+  refunded: { label: 'Refunded', tone: 'neutral', icon: 'return-down-back-outline' },
+  released: { label: 'Hold released', tone: 'neutral', icon: 'lock-open-outline' },
+  free: { label: 'Covered by credit', tone: 'success', icon: 'gift-outline' },
+  cash_due: { label: 'Cash on delivery', tone: 'warning', icon: 'cash-outline' },
+  cash_collected: { label: 'Paid in cash', tone: 'success', icon: 'cash-outline' },
+};
+
+/** Online payment methods the admin can switch on, in the order checkout shows them. */
+export const ONLINE_METHODS: { key: OnlineMethod; label: string; icon: string; note?: string }[] = [
+  { key: 'card', label: 'Credit & debit cards', icon: 'card-outline', note: 'Visa, Mastercard, Amex, Discover' },
+  { key: 'apple_pay', label: 'Apple Pay', icon: 'logo-apple' },
+  { key: 'google_pay', label: 'Google Pay', icon: 'logo-google' },
+  { key: 'cashapp', label: 'Cash App Pay', icon: 'cash-outline' },
+  { key: 'amazon_pay', label: 'Amazon Pay', icon: 'logo-amazon' },
+  { key: 'link', label: 'Link', icon: 'link-outline', note: "Stripe's one-click checkout" },
+];
 
 export const isValidEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e.trim());
 export const digits = (s: string) => s.replace(/\D/g, '');

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Linking, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
@@ -11,8 +11,11 @@ import { Sheet, confirm, toast } from '@/components/overlays';
 import { TrackingMap, useDriverProgress } from '@/components/TrackingMap';
 import { Avatar, Badge, Button, Card, Divider, EmptyState, Field, Gap, Header, Icon, IconButton, IconName, Notice, OptionCard, PriceRow, RatingInline, Row, Screen, T, Tap } from '@/components/ui';
 import { Brand, Business } from '@/config/brand';
-import { STATUS_META, addressFull, canCancel, fullDate, isActive, money, qtyLabel, slotLabel } from '@/lib/format';
-import type { Order } from '@/lib/types';
+import { cloud } from '@/lib/cloud';
+import { PAYMENT_META, STATUS_META, addressFull, canCancel, clock, fullDate, isActive, money, qtyLabel, slotLabel } from '@/lib/format';
+import { startCheckout } from '@/lib/payments';
+import { cloudEnabled } from '@/lib/supabase';
+import type { Order, OrderPayment } from '@/lib/types';
 import { useApp, useLaundry, useOrder } from '@/store';
 import { radius, spacing, useTheme } from '@/theme';
 
@@ -58,7 +61,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
   const showDriver = ['driver_to_pickup', 'picked_up', 'out_for_delivery'].includes(o.status);
   const delivered = o.timeline.find((x) => x.status === 'delivered');
   const claimOpen = !!delivered && openedAt - delivered.at < Business.claimWindowDays * 86400000;
-  const canReport = !o.issue && (active ? o.status !== 'placed' : o.status === 'delivered' && claimOpen);
+  const canReport = !o.issue && (active ? o.status !== 'placed' && o.status !== 'awaiting_payment' : o.status === 'delivered' && claimOpen);
   const contact = (kind: 'tel' | 'sms') => Linking.openURL(`${kind}:${o.driver.phone.replace(/\D/g, '')}`).catch(() => toast(`${kind === 'tel' ? 'Calling' : 'Texting'} is not available on this device`, 'info'));
 
   const headline =
@@ -139,6 +142,8 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
           </Card>
         )
       )}
+
+      {(o.paymentMode === 'stripe' || o.paymentMode === 'cash') && <PaymentPanel o={o} />}
 
       {showDriver && (
         <Card style={{ marginTop: spacing.md }}>
@@ -268,7 +273,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
         <PriceRow label="Tax" value={money(o.pricing.taxCents)} />
         {o.pricing.tipCents > 0 && <PriceRow label="Driver tip" value={money(o.pricing.tipCents)} />}
         <Divider style={{ marginVertical: spacing.sm }} />
-        <PriceRow label={o.estimated ? 'Estimated total' : o.status === 'cancelled' || o.status === 'declined' ? 'Total (not charged)' : 'Total'} value={money(o.pricing.totalCents)} bold />
+        <PriceRow label={o.estimated ? 'Estimated total' : (o.status === 'cancelled' || o.status === 'declined') && !(o.amountPaidCents ?? 0) ? 'Total (not charged)' : 'Total'} value={money(o.pricing.totalCents)} bold />
       </Card>
 
       {/* Actions */}
@@ -339,5 +344,115 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
         <Field label="What happened?" value={issueText} onChangeText={(v) => (setIssueText(v), setIssueError(''))} placeholder="Tell us which items were affected and how." multiline maxLength={600} error={issueError} />
       </Sheet>
     </Screen>
+  );
+}
+
+/** How this order is paid and where the money stands, with the next step if one is needed. */
+function PaymentPanel({ o }: { o: Order }) {
+  const { colors } = useTheme();
+  const sync = useApp((s) => s.sync);
+  const [busy, setBusy] = useState(false);
+  const [receipts, setReceipts] = useState<OrderPayment[]>([]);
+  const status = o.paymentStatus ?? (o.paymentMode === 'cash' ? 'cash_due' : 'pending');
+  const meta = PAYMENT_META[status];
+  const held = o.amountHeldCents ?? 0;
+  const paid = o.amountPaidCents ?? 0;
+  const refunded = o.amountRefundedCents ?? 0;
+  const balance = o.balanceDueCents ?? 0;
+  const weighed = o.lines.some((l) => l.unit === 'lb');
+
+  useEffect(() => {
+    if (o.paymentMode !== 'stripe' || !cloudEnabled) return;
+    let live = true;
+    cloud.orderPayments(o.id).then(
+      (rows) => live && setReceipts(rows.filter((r) => r.receiptUrl && r.capturedCents > 0)),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [o.id, o.paymentMode, o.paymentStatus]);
+
+  const pay = async () => {
+    setBusy(true);
+    try {
+      const outcome = await startCheckout(o.id);
+      if (outcome === 'redirected') return;
+      await sync();
+      setBusy(false);
+      if (outcome === 'paid') toast('Payment received');
+    } catch (e) {
+      setBusy(false);
+      toast((e as Error).message, 'error');
+    }
+  };
+
+  const text = (() => {
+    switch (status) {
+      case 'pending':
+        return `Your order is saved but not sent yet. Pay on the secure Stripe page to send it to ${o.laundryName}${o.paymentExpiresAt ? `. We keep it for you until ${clock(o.paymentExpiresAt)}` : ''}.`;
+      case 'failed':
+        return 'The payment did not go through. Try again, or use another card or wallet.';
+      case 'authorized':
+        return weighed && o.estimated
+          ? `We are holding ${money(held)} on your ${o.paymentLabel}. After weigh-in you pay only the final amount and the rest is released.`
+          : `We are holding ${money(held)} on your ${o.paymentLabel}. It is charged once ${o.laundryName} confirms.`;
+      case 'paid':
+        return `Paid ${money(paid)} with ${o.paymentLabel}.`;
+      case 'balance_due':
+        return `Your load weighed more than the estimate. ${money(balance)} is still to pay.`;
+      case 'partially_refunded':
+        return `Paid ${money(paid)} with ${o.paymentLabel}, after a ${money(refunded)} refund.`;
+      case 'refunded':
+        return `${money(refunded)} was refunded to your ${o.paymentLabel}. Refunds take 5 to 10 business days to show.`;
+      case 'released':
+        return 'The hold on your payment method was released. You were not charged.';
+      case 'free':
+        return 'Covered by your account credit.';
+      case 'cash_due':
+        return o.status === 'cancelled' || o.status === 'declined'
+          ? 'Nothing to pay.'
+          : `Pay ${o.estimated ? 'the final amount' : money(o.pricing.totalCents)} in cash when your laundry is delivered. Please have the exact amount ready.`;
+      case 'cash_collected':
+        return `Paid ${money(paid)} in cash.`;
+      default:
+        return o.paymentLabel;
+    }
+  })();
+
+  const action =
+    o.status === 'awaiting_payment' ? `Complete payment · ${money(o.pricing.totalCents)}` : status === 'balance_due' && balance > 0 ? `Pay ${money(balance)}` : null;
+
+  return (
+    <Card style={{ marginTop: spacing.md, gap: spacing.md, borderWidth: action ? 1.5 : 0, borderColor: action ? colors.primary : 'transparent' }}>
+      <Row between>
+        <Row gap={spacing.sm}>
+          <Ionicons name={o.paymentMode === 'cash' ? 'cash-outline' : 'card-outline'} size={20} color={colors.primary} />
+          <T v="h3" accessibilityRole="header">
+            Payment
+          </T>
+        </Row>
+        <Badge label={meta.label} tone={meta.tone} icon={meta.icon as IconName} />
+      </Row>
+      <T v="small" c="textSecondary">
+        {text}
+      </T>
+      {o.dispute && (
+        <Notice icon="alert-circle-outline" tone="warning" text="You disputed this payment with your bank. Our team will respond to your bank directly." />
+      )}
+      {action && <Button label={action} icon="lock-closed" loading={busy} onPress={pay} />}
+      {receipts.map((r) => (
+        <Tap key={r.id} onPress={() => r.receiptUrl && Linking.openURL(r.receiptUrl)} feedback={false} accessibilityRole="link" accessibilityLabel={`Stripe receipt for ${money(r.capturedCents)}`}>
+          <Row gap={spacing.sm}>
+            <Ionicons name="receipt-outline" size={16} color={colors.primary} />
+            <T v="smallBold" c="primary" style={{ flex: 1 }}>
+              Receipt · {money(r.capturedCents)}
+              {r.methodLabel ? ` · ${r.methodLabel}` : ''}
+            </T>
+            <Ionicons name="open-outline" size={14} color={colors.primary} />
+          </Row>
+        </Tap>
+      ))}
+    </Card>
   );
 }

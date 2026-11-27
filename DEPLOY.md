@@ -89,6 +89,12 @@ certbot --nginx -d app.yourdomain.com
 
 Open `https://app.yourdomain.com` in a browser.
 
+Then make browsers always use HTTPS for the site (HSTS). This edits the nginx file certbot just changed, keeps a backup in `/root`, and reloads nginx:
+
+```bash
+sudo bash deploy/enable-hsts.sh
+```
+
 ## 7. Start automatically after a reboot
 
 If you have not done this before for your other apps:
@@ -111,6 +117,8 @@ bash deploy/deploy.sh
 
 The script pulls the latest code, rebuilds and reloads `crisply-web`. Your other pm2 apps are not touched.
 
+If an update also changed the database or the payment function, PAYMENTS.md and the commit message say so: run the new SQL file in the Supabase SQL Editor and redeploy the function (`npx supabase@latest functions deploy stripe --no-verify-jwt --project-ref <ref>`).
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -121,6 +129,8 @@ The script pulls the latest code, rebuilds and reloads `crisply-web`. Your other
 | `502 Bad Gateway` from nginx | The app is not running or nginx points to the wrong port. Check `pm2 list` and the port in `/etc/nginx/sites-available/crisply`. |
 | Site shows demo accounts | `.env` was empty when you built. Fix `.env`, then run `bash deploy/deploy.sh` again. |
 | Sign-up or log-in fails | Check the Supabase settings in [SUPABASE_SETUP.md](SUPABASE_SETUP.md), step 3. |
+| Browser shows "Not secure" | Open the site with `https://`. If it still says Not secure, the browser remembered an old certificate warning: click "Not secure" and choose **Turn on warnings** (or restart the browser). Run `sudo bash deploy/enable-hsts.sh` so browsers always use HTTPS. |
+| Old icon in the browser tab | Browsers cache icons. Reload with Ctrl+Shift+R, or open the site in a private window. |
 | `$'\r': command not found` | The script got Windows line endings. Run `sed -i 's/\r$//' deploy/deploy.sh` and try again. |
 
 Useful pm2 commands: `pm2 logs crisply-web`, `pm2 restart crisply-web`, `pm2 stop crisply-web`.
@@ -140,4 +150,4 @@ npx eas-cli@latest submit --platform android
 npx eas-cli@latest submit --platform ios
 ```
 
-Add the same two `EXPO_PUBLIC_SUPABASE_...` values as EAS environment variables (expo.dev → your project → Environment variables) so the store builds connect to your database. You need an Apple Developer account for iOS and a Google Play Console account for Android.
+Add the same two `EXPO_PUBLIC_SUPABASE_...` values, plus `EXPO_PUBLIC_SITE_URL=https://your-domain` (where Stripe sends customers back after paying), as EAS environment variables (expo.dev → your project → Environment variables) so the store builds connect to your database. You need an Apple Developer account for iOS and a Google Play Console account for Android.

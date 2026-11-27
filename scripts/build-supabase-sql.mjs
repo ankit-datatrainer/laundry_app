@@ -90,9 +90,10 @@ const seedSql = out.join('\n');
 writeFileSync(join(root, 'supabase', 'seed.sql'), seedSql);
 const schema = readFileSync(join(root, 'supabase', 'schema.sql'), 'utf8');
 const admin = readFileSync(join(root, 'supabase', 'admin.sql'), 'utf8');
+const payments = readFileSync(join(root, 'supabase', 'payments.sql'), 'utf8');
 writeFileSync(
   join(root, 'supabase', 'setup.sql'),
-  `-- Crisply: complete database setup (schema + super admin + demo data).\n-- Paste this whole file into Supabase > SQL Editor > New query, then press Run.\n\n${schema}\n\n${admin}\n\n${seedSql}\n-- Demo laundries count as verified.\nupdate public.laundries set verified = true where owner_id is null;\n`,
+  `-- Crisply: complete database setup (schema + super admin + payments + demo data).\n-- Paste this whole file into Supabase > SQL Editor > New query, then press Run.\n\n${schema}\n\n${admin}\n\n${payments}\n\n${seedSql}\n-- Demo laundries count as verified.\nupdate public.laundries set verified = true where owner_id is null;\n`,
 );
 console.log(`seed.sql: ${laundries.length} laundries, ${laundries.reduce((n, l) => n + l.services.length, 0)} services, ${reviews.length} reviews`);
 console.log('setup.sql written');

@@ -96,12 +96,16 @@ The super admin dashboard (overview, orders, laundries, users, review moderation
 - Admins log in on the normal log-in screen and land on the admin dashboard.
 - Suspending an account from the dashboard blocks that person from logging in. A suspended partner's laundry is hidden from customers, and suspended accounts and laundries cannot receive new orders.
 
+## Payments
+
+Online payments (Stripe) and cash on delivery come from [`supabase/payments.sql`](supabase/payments.sql) plus the `stripe` Edge Function. New installs get the SQL through `setup.sql`. If you ran `setup.sql` before payments were added, run `supabase/payments.sql` once in the SQL Editor. Then follow **[PAYMENTS.md](PAYMENTS.md)** to deploy the function and connect Stripe.
+
 ## How the data is protected
 
 - **Row level security is on for every table.** A customer can only read their own profile, addresses, cards, orders and notifications. A laundry can only read orders placed with it.
 - **Prices are calculated on the server.** The app sends only "which service, how many". The database looks up the real prices, fees, promo and tax, so a modified app cannot change what an order costs.
 - **Money and status changes only happen in server functions.** That covers credit, promo use, order status, weight, ratings and payouts. Users cannot edit those columns directly.
-- **No card numbers are stored.** The cards table can only hold brand, last 4 digits and expiry. Real payments need a processor such as Stripe; see the README.
+- **No card numbers are stored.** Online payments happen on Stripe's page; the app only keeps a label such as "Visa •••• 4242". The Stripe secret key is stored encrypted in Supabase Vault and only the payment function can read it. See PAYMENTS.md.
 - **Account deletion** (required by Apple and Google) removes the sign-in and personal data. Past orders are kept only as anonymous records.
 
 ## Removing the demo laundries before launch

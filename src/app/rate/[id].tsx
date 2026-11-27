@@ -92,30 +92,33 @@ export default function Rate() {
             . No personal details, offensive language or spam.
           </T>
 
-          <Card style={{ marginTop: spacing.xl, gap: spacing.md }}>
-            <View>
-              <T v="h3">Add a tip for {order.driver.name}?</T>
-              <T v="small" c="textSecondary">
-                {order.pricing.tipCents ? `You already tipped ${money(order.pricing.tipCents)}. ` : ''}100% goes to your driver.
-              </T>
-            </View>
-            <Row gap={spacing.sm}>
-              {TIPS.map((t) => (
-                <View key={t} style={{ flex: 1 }}>
-                  <Tap
-                    onPress={() => setTip(t)}
-                    feedback="select"
-                    accessibilityLabel={t ? `Tip ${money(t)}` : 'No extra tip'}
-                    accessibilityState={{ selected: tip === t }}
-                    style={{ height: 46, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: tip === t ? colors.primary : colors.border, backgroundColor: tip === t ? colors.primarySoft : colors.card }}>
-                    <T v="smallBold" c={tip === t ? 'onPrimarySoft' : 'text'}>
-                      {t ? `$${t / 100}` : 'Not now'}
-                    </T>
-                  </Tap>
-                </View>
-              ))}
-            </Row>
-          </Card>
+          {/* Cash orders: the driver has already left, so tips are given in cash. */}
+          {order.paymentMode !== 'cash' && (
+            <Card style={{ marginTop: spacing.xl, gap: spacing.md }}>
+              <View>
+                <T v="h3">Add a tip for {order.driver.name}?</T>
+                <T v="small" c="textSecondary">
+                  {order.pricing.tipCents ? `You already tipped ${money(order.pricing.tipCents)}. ` : ''}100% goes to your driver.{order.paymentMode === 'stripe' ? ` Charged to your ${order.paymentLabel}.` : ''}
+                </T>
+              </View>
+              <Row gap={spacing.sm}>
+                {TIPS.map((t) => (
+                  <View key={t} style={{ flex: 1 }}>
+                    <Tap
+                      onPress={() => setTip(t)}
+                      feedback="select"
+                      accessibilityLabel={t ? `Tip ${money(t)}` : 'No extra tip'}
+                      accessibilityState={{ selected: tip === t }}
+                      style={{ height: 46, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: tip === t ? colors.primary : colors.border, backgroundColor: tip === t ? colors.primarySoft : colors.card }}>
+                      <T v="smallBold" c={tip === t ? 'onPrimarySoft' : 'text'}>
+                        {t ? `$${t / 100}` : 'Not now'}
+                      </T>
+                    </Tap>
+                  </View>
+                ))}
+              </Row>
+            </Card>
+          )}
         </>
       )}
       <Gap h={spacing.xxl} />

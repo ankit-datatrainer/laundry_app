@@ -152,6 +152,8 @@ export interface Cart {
 }
 
 export type OrderStatus =
+  /** Online orders wait here until the Stripe payment hold is in place. Laundries never see them. */
+  | 'awaiting_payment'
   | 'placed'
   | 'confirmed'
   | 'driver_to_pickup'
@@ -209,6 +211,53 @@ export interface OrderIssue {
   resolvedAt?: number;
 }
 
+/** How the customer pays: Stripe online, cash on delivery, or a simulated test card (demo). */
+export type PaymentMode = 'demo' | 'stripe' | 'cash';
+export type PaymentStatus =
+  | 'none'
+  | 'pending'
+  | 'failed'
+  | 'authorized'
+  | 'paid'
+  | 'balance_due'
+  | 'partially_refunded'
+  | 'refunded'
+  | 'released'
+  | 'free'
+  | 'cash_due'
+  | 'cash_collected';
+export type OnlineMethod = 'card' | 'apple_pay' | 'google_pay' | 'cashapp' | 'amazon_pay' | 'link';
+
+/** What checkout may offer, set by the super admin. */
+export interface PaymentConfig {
+  stripe: boolean;
+  cash: boolean;
+  demo: boolean;
+  cashMaxCents: number;
+  methods: Record<OnlineMethod, boolean>;
+  mode: 'test' | 'live';
+}
+
+/** One attempt to collect money for an order (a Stripe hold or charge, or cash at delivery). */
+export interface OrderPayment {
+  id: string;
+  orderId: string;
+  kind: 'checkout' | 'balance' | 'cash';
+  provider: 'stripe' | 'cash';
+  status: string;
+  amountCents: number;
+  capturableCents: number;
+  capturedCents: number;
+  refundedCents: number;
+  methodType?: string;
+  methodLabel?: string;
+  receiptUrl?: string;
+  failureMessage?: string;
+  paymentIntentId?: string;
+  livemode: boolean;
+  createdAt: number;
+}
+
 export interface Order {
   id: string;
   number: string;
@@ -238,6 +287,19 @@ export interface Order {
   simulated: boolean;
   issue?: OrderIssue;
   cancelReason?: string;
+  /** Undefined on older orders and in the offline demo, which use test cards. */
+  paymentMode?: PaymentMode;
+  paymentStatus?: PaymentStatus;
+  /** Currently on hold on the customer's payment method (Stripe). */
+  amountHeldCents?: number;
+  /** Collected and kept (after refunds). */
+  amountPaidCents?: number;
+  amountRefundedCents?: number;
+  /** Still to pay: a declined top-up after weigh-in, or cash due at delivery. */
+  balanceDueCents?: number;
+  /** An unpaid online order is cancelled after this time. */
+  paymentExpiresAt?: number;
+  dispute?: { status?: string; reason?: string; amountCents?: number; evidenceDueBy?: number };
 }
 
 export interface AppNotification {

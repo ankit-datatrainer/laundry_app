@@ -5,7 +5,7 @@
  */
 import type { RealtimeChannel } from '@supabase/supabase-js';
 
-import type { Address, AppNotification, Laundry, Order, OrderStatus, PaymentMethod, Review, ServiceItem, User } from './types';
+import type { Address, AppNotification, Laundry, Order, OrderPayment, OrderStatus, PaymentConfig, PaymentMethod, Review, ServiceItem, User } from './types';
 import { supabase } from './supabase';
 
 type Row = Record<string, any>;
@@ -133,7 +133,44 @@ export const toOrder = (r: Row): Order => ({
     ? { kind: r.issue.kind, details: r.issue.details, at: Number(r.issue.at), resolved: !!r.issue.resolved, resolution: r.issue.resolution, creditCents: r.issue.creditCents, resolvedAt: r.issue.resolvedAt ? Number(r.issue.resolvedAt) : undefined }
     : undefined,
   cancelReason: undef(r.cancel_reason),
+  paymentMode: r.payment_mode ?? undefined,
+  paymentStatus: r.payment_status ?? undefined,
+  amountHeldCents: r.amount_held_cents ?? undefined,
+  amountPaidCents: r.amount_paid_cents ?? undefined,
+  amountRefundedCents: r.amount_refunded_cents ?? undefined,
+  balanceDueCents: r.balance_due_cents ?? undefined,
+  paymentExpiresAt: r.payment_expires_at ? Date.parse(r.payment_expires_at) : undefined,
+  dispute: r.dispute ?? undefined,
 });
+
+export const toPayment = (r: Row): OrderPayment => ({
+  id: r.id,
+  orderId: r.order_id,
+  kind: r.kind,
+  provider: r.provider,
+  status: r.status,
+  amountCents: r.amount_cents,
+  capturableCents: r.capturable_cents,
+  capturedCents: r.captured_cents,
+  refundedCents: r.refunded_cents,
+  methodType: undef(r.method_type),
+  methodLabel: undef(r.method_label),
+  receiptUrl: undef(r.receipt_url),
+  failureMessage: undef(r.failure_message),
+  paymentIntentId: undef(r.stripe_payment_intent_id),
+  livemode: !!r.livemode,
+  createdAt: ms(r.created_at),
+});
+
+/** Used until the payments update (supabase/payments.sql) is installed: test cards only, as before. */
+export const LEGACY_PAYMENT_CONFIG: PaymentConfig = {
+  stripe: false,
+  cash: false,
+  demo: true,
+  cashMaxCents: 0,
+  methods: { card: true, apple_pay: true, google_pay: true, cashapp: true, amazon_pay: true, link: true },
+  mode: 'test',
+};
 
 export const toReview = (r: Row): Review => ({
   id: r.id,
@@ -192,6 +229,22 @@ export interface Snapshot {
   reviews: Review[];
   orders: Order[];
   notifications: AppNotification[];
+  paymentConfig: PaymentConfig;
+}
+
+/** What checkout may offer. Falls back to test cards if the payments update is not installed yet. */
+export async function loadPaymentConfig(): Promise<PaymentConfig> {
+  const { data, error } = await db().rpc('payment_config');
+  if (error || !data) return LEGACY_PAYMENT_CONFIG;
+  const d = data as Row;
+  return {
+    stripe: !!d.stripe,
+    cash: !!d.cash,
+    demo: !!d.demo,
+    cashMaxCents: Number(d.cashMaxCents ?? 0),
+    methods: { ...LEGACY_PAYMENT_CONFIG.methods, ...(d.methods ?? {}) },
+    mode: d.mode === 'live' ? 'live' : 'test',
+  };
 }
 
 const must = <T,>(res: { data: T | null; error: unknown }) => {
@@ -202,7 +255,9 @@ const must = <T,>(res: { data: T | null; error: unknown }) => {
 /** Everything the signed-in user needs, in one round of parallel requests. Row-level security limits each table to what they may see. */
 export async function loadSnapshot(userId: string): Promise<Snapshot> {
   const s = db();
-  const [profile, addresses, payments, laundries, reviews, orders, notifications] = await Promise.all([
+  // Unpaid online orders whose checkout expired are cancelled first (no-op before the payments update).
+  await s.rpc('expire_my_unpaid_orders').then(() => undefined, () => undefined);
+  const [profile, addresses, payments, laundries, reviews, orders, notifications, paymentConfig] = await Promise.all([
     s.from('profiles').select('*').eq('id', userId).maybeSingle(),
     s.from('addresses').select('*').eq('user_id', userId).order('created_at'),
     s.from('payment_methods').select('*').eq('user_id', userId).order('created_at'),
@@ -210,6 +265,7 @@ export async function loadSnapshot(userId: string): Promise<Snapshot> {
     s.from('reviews').select('*').order('created_at', { ascending: false }).limit(500),
     s.from('orders').select('*').order('created_at', { ascending: false }).limit(200),
     s.from('notifications').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(100),
+    loadPaymentConfig(),
   ]);
   const p = must<Row | null>(profile);
   if (!p) throw new Error('Your profile could not be found. Make sure supabase/setup.sql was run before you created this account.');
@@ -219,6 +275,7 @@ export async function loadSnapshot(userId: string): Promise<Snapshot> {
     reviews: must<Row[]>(reviews).map(toReview),
     orders: must<Row[]>(orders).map(toOrder),
     notifications: must<Row[]>(notifications).map(toNotification),
+    paymentConfig,
   };
 }
 
@@ -287,6 +344,8 @@ export const cloud = {
   reportReview: (id: string) => rpc('report_review', { p_review_id: id }),
 
   placeOrder: async (payload: Row) => toOrder(await rpc<Row>('place_order', { p: payload })),
+  orderPayments: async (orderId: string) =>
+    must<Row[]>(await db().from('payments').select('*').eq('order_id', orderId).order('created_at')).map(toPayment),
   cancelOrder: (id: string, reason: string) => rpc('cancel_order', { p_order_id: id, p_reason: reason }),
   reportIssue: (id: string, kind: string, details: string) => rpc('report_issue', { p_order_id: id, p_kind: kind, p_details: details }),
   rateOrder: (id: string, rating: number, text: string, tags: string[], tip: number) =>

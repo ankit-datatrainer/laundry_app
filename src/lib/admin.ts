@@ -5,9 +5,9 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { friendlyError, toLaundry, toOrder, toReview } from './cloud';
+import { friendlyError, toLaundry, toOrder, toPayment, toReview } from './cloud';
 import { supabase } from './supabase';
-import type { Laundry, Order, Review, Role } from './types';
+import type { Laundry, OnlineMethod, Order, OrderPayment, PaymentStatus, Review, Role } from './types';
 
 type Row = Record<string, any>;
 
@@ -22,6 +22,63 @@ const must = <T,>(res: { data: T | null; error: unknown }) => {
 const rpc = async <T = unknown,>(fn: string, args?: Row) => must<T>(await db().rpc(fn, args));
 
 /* --------------------------------- types --------------------------------- */
+
+/** Admin > Payments. Secrets never come back from the server, only a hint like "sk_test_…AbCd". */
+export interface AdminPaymentSettings {
+  stripeEnabled: boolean;
+  cashEnabled: boolean;
+  demoEnabled: boolean;
+  cashMaxCents: number;
+  methods: Record<OnlineMethod, boolean>;
+  siteUrl: string;
+  mode: 'test' | 'live';
+  connected: boolean;
+  secretKeyHint: string;
+  accountId: string;
+  accountName: string;
+  accountCountry: string;
+  chargesEnabled: boolean;
+  methodsSynced: boolean;
+  webhookUrl: string;
+  webhookReady: boolean;
+  connectedAt: number | null;
+  lastWebhookAt: number | null;
+  stats: {
+    heldCents: number;
+    collected30dCents: number;
+    refunded30dCents: number;
+    cash30dCents: number;
+    cashDueCents: number;
+    awaitingPayment: number;
+    balanceDue: number;
+    failed: number;
+    disputes: number;
+  };
+}
+
+export interface AdminPaymentRow {
+  id: string;
+  orderId: string;
+  number: string;
+  customerName: string;
+  laundryName: string;
+  kind: 'checkout' | 'balance' | 'cash';
+  provider: 'stripe' | 'cash';
+  status: string;
+  amountCents: number;
+  capturableCents: number;
+  capturedCents: number;
+  refundedCents: number;
+  methodType?: string;
+  methodLabel?: string;
+  livemode: boolean;
+  receiptUrl?: string;
+  paymentIntentId?: string;
+  failureMessage?: string;
+  orderPaymentStatus: PaymentStatus;
+  orderStatus: string;
+  createdAt: number;
+}
 
 export interface AdminStats {
   customers: number;
@@ -130,7 +187,25 @@ export const admin = {
       active: p.active,
     })),
 
+  /** Returns null if the payments update (supabase/payments.sql) has not been installed yet. */
+  paymentSettings: async (): Promise<AdminPaymentSettings | null> => {
+    const { data, error } = await db().rpc('admin_payment_settings');
+    if (error) {
+      if (/Could not find the function|does not exist/i.test(error.message)) return null;
+      throw error;
+    }
+    return data as AdminPaymentSettings;
+  },
+  payments: async (limit = 100): Promise<AdminPaymentRow[]> =>
+    ((await rpc<Row[]>('admin_payments', { p_limit: limit })) ?? []).map((r) => ({ ...r, createdAt: Number(r.createdAt) })) as AdminPaymentRow[],
+  orderPayments: async (orderId: string): Promise<OrderPayment[]> =>
+    must<Row[]>(await db().from('payments').select('*').eq('order_id', orderId).order('created_at')).map(toPayment),
+
   /* -------------------------------- actions -------------------------------- */
+
+  savePaymentSettings: (patch: Partial<Pick<AdminPaymentSettings, 'stripeEnabled' | 'cashEnabled' | 'demoEnabled' | 'cashMaxCents' | 'siteUrl'>> & { methods?: Partial<Record<OnlineMethod, boolean>> }) =>
+    rpc<AdminPaymentSettings>('admin_save_payment_settings', { p: patch }),
+  markCash: (orderId: string, collected: boolean) => rpc('admin_mark_cash', { p_order_id: orderId, p_collected: collected }),
 
   setLaundry: (id: string, patch: { verified?: boolean; featured?: boolean; acceptingOrders?: boolean; suspended?: boolean }) =>
     rpc('admin_set_laundry', { p_id: id, p: patch }),
@@ -189,6 +264,7 @@ export function useAdminQuery<T>(fetcher: () => Promise<T>) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, soon)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'laundries' }, soon)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'review_reports' }, soon)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, soon)
       .subscribe();
     return () => {
       if (timer) clearTimeout(timer);

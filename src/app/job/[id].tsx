@@ -143,8 +143,20 @@ export default function Job() {
     return true;
   };
 
-  const advance = () => {
+  const cashDue = order.paymentMode === 'cash' && order.paymentStatus !== 'cash_collected';
+
+  const advance = async () => {
     if (!next) return;
+    if (next.status === 'delivered' && cashDue) {
+      const yes = await confirm({
+        title: `Collect ${money(order.pricing.totalCents)} in cash`,
+        message: `This is a cash order. Confirm the driver received ${money(order.pricing.totalCents)} from ${order.customerName} before marking it delivered.`,
+        confirmLabel: 'Cash received, mark delivered',
+        cancelLabel: 'Not yet',
+        icon: 'cash-outline',
+      });
+      if (!yes) return;
+    }
     if (next.status === 'processing' && needsWeight) {
       if (!weight.trim()) {
         setWeightError('Weigh the load and enter the weight before you start cleaning.');
@@ -196,6 +208,36 @@ export default function Job() {
         </T>
       </Row>
 
+      {order.paymentMode === 'cash' && order.status !== 'cancelled' && order.status !== 'declined' && (
+        <View style={{ marginTop: spacing.md }}>
+          <Notice
+            tone={cashDue ? 'warning' : 'success'}
+            icon="cash-outline"
+            title={cashDue ? 'Cash on delivery' : 'Paid in cash'}
+            text={
+              cashDue
+                ? `Collect ${order.estimated ? 'the final amount (set when you weigh the load)' : money(order.pricing.totalCents)} from the customer at delivery. Crisply's share of cash orders is settled with your payouts.`
+                : `${money(order.amountPaidCents ?? order.pricing.totalCents)} was collected in cash at delivery.`
+            }
+          />
+        </View>
+      )}
+      {order.paymentMode === 'stripe' && order.status !== 'cancelled' && order.status !== 'declined' && (
+        <View style={{ marginTop: spacing.md }}>
+          <Notice
+            tone={order.paymentStatus === 'balance_due' ? 'warning' : 'success'}
+            icon="card-outline"
+            title={order.paymentStatus === 'paid' || order.paymentStatus === 'partially_refunded' ? 'Paid online' : order.paymentStatus === 'balance_due' ? 'Paid online, balance due' : 'Payment held online'}
+            text={
+              order.paymentStatus === 'balance_due'
+                ? `The customer still owes ${money(order.balanceDueCents ?? 0)} after weigh-in. We have asked them to pay; carry on as normal.`
+                : order.paymentStatus === 'paid' || order.paymentStatus === 'partially_refunded'
+                  ? `${money(order.amountPaidCents ?? 0)} collected by card or wallet. Nothing to collect at the door.`
+                  : `A hold of ${money(order.amountHeldCents ?? 0)} is on the customer's ${order.paymentLabel}. It is charged automatically ${hasLb ? 'when you save the weight' : 'when you accept the order'}. Nothing to collect at the door.`
+            }
+          />
+        </View>
+      )}
       {order.status === 'cancelled' && <View style={{ marginTop: spacing.md }}><Notice tone="danger" icon="close-circle-outline" title="Cancelled by the customer" text={order.cancelReason ? `Reason: ${order.cancelReason}` : 'No reason was given.'} /></View>}
       {order.issue && (
         <View style={{ marginTop: spacing.md }}>

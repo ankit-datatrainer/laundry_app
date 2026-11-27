@@ -6,7 +6,8 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { Business, PROMOS } from '@/config/brand';
 import { DRIVERS, defaultCarePrefs, defaultNotifPrefs, seedLaundries, seedNotifications, seedOrders, seedReviews, seedUsers } from '@/data/seed';
 import { STATUS_FLOW, STATUS_META, isActive, money, orderNumber, uid } from '@/lib/format';
-import { cloud, cloudChangePassword, cloudSession, cloudSignIn, cloudSignOut, cloudSignUp, emitCloudError, friendlyError, loadSnapshot, onAuthSignedOut, subscribeRealtime, unsubscribeRealtime } from '@/lib/cloud';
+import { LEGACY_PAYMENT_CONFIG, cloud, cloudChangePassword, cloudSession, cloudSignIn, cloudSignOut, cloudSignUp, emitCloudError, friendlyError, loadSnapshot, onAuthSignedOut, subscribeRealtime, unsubscribeRealtime } from '@/lib/cloud';
+import { needsSettlement, settlePayment } from '@/lib/payments';
 import { computePricing } from '@/lib/pricing';
 import { cloudEnabled } from '@/lib/supabase';
 import type {
@@ -19,7 +20,9 @@ import type {
   Order,
   OrderLine,
   OrderStatus,
+  PaymentConfig,
   PaymentMethod,
+  PaymentMode,
   Review,
   ServiceItem,
   Slot,
@@ -51,7 +54,10 @@ export interface PlaceOrderInput {
   pickup: Slot;
   delivery: Slot;
   addressId: string;
-  paymentId: string;
+  /** 'stripe' pays online on the Stripe page, 'cash' at delivery, 'demo' with a saved test card. */
+  paymentMode: PaymentMode;
+  /** The test card, for paymentMode 'demo'. */
+  paymentId?: string;
   carePrefs: CarePreferences;
   tipCents: number;
   promoCode?: string;
@@ -84,6 +90,8 @@ interface State {
   orders: Order[];
   notifications: AppNotification[];
   cart: Cart | null;
+  /** Ways to pay that checkout may offer (set by the super admin in cloud mode). */
+  paymentConfig: PaymentConfig;
 
   // session
   completeOnboarding: () => void;
@@ -149,6 +157,16 @@ const fresh = () => {
     notifications: seedNotifications(now),
     cart: null as Cart | null,
   };
+};
+
+/** Offline demo: test cards and cash. Online payment needs the Supabase backend. */
+export const OFFLINE_PAYMENT_CONFIG: PaymentConfig = {
+  stripe: false,
+  cash: true,
+  demo: true,
+  cashMaxCents: 25000,
+  methods: { card: true, apple_pay: true, google_pay: true, cashapp: true, amazon_pay: true, link: true },
+  mode: 'test',
 };
 
 const emptyData = () => ({ users: [] as User[], laundries: [] as Laundry[], reviews: [] as Review[], orders: [] as Order[], notifications: [] as AppNotification[], cart: null as Cart | null });
@@ -256,10 +274,29 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
     try {
       const snap = await loadSnapshot(id);
       if (myId() !== id) return; // signed out meanwhile
-      set({ users: [snap.me], laundries: snap.laundries, reviews: snap.reviews, orders: snap.orders, notifications: snap.notifications });
+      set({ users: [snap.me], laundries: snap.laundries, reviews: snap.reviews, orders: snap.orders, notifications: snap.notifications, paymentConfig: snap.paymentConfig });
+      autoSettle(snap.orders);
     } catch (e) {
       emitCloudError(friendlyError(e));
     }
+  };
+  /**
+   * Keeps money in step with orders: once a price is final (weigh-in, or confirmation for itemised
+   * orders) the server captures the hold, and a cancelled order's hold is released. The server does
+   * the work and is idempotent; this only decides when to ask (at most once a minute per order).
+   */
+  const autoSettle = (orders: Order[]) => {
+    for (const o of orders) {
+      if (!needsSettlement(o)) continue;
+      settlePayment(o.id)
+        .then((r) => r && scheduleSync(800))
+        .catch(() => undefined);
+    }
+  };
+  /** After an action that can change what is owed, settle straight away (Stripe orders only). */
+  const settleAfter = (orderId: string) => {
+    const o = get().orders.find((x) => x.id === orderId);
+    return o?.paymentMode === 'stripe' ? settlePayment(orderId, true).catch(() => undefined) : Promise.resolve();
   };
   const scheduleSync = (delay = 300) => {
     if (syncTimer) clearTimeout(syncTimer);
@@ -283,7 +320,8 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
   /** keepCart: restoring the same user at app launch keeps their basket; a fresh sign-in starts empty. */
   const startSession = async (userId: string, keepCart = false) => {
     const snap = await loadSnapshot(userId);
-    set({ currentUserId: userId, hasOnboarded: true, cart: keepCart && get().currentUserId === userId ? get().cart : null, users: [snap.me], laundries: snap.laundries, reviews: snap.reviews, orders: snap.orders, notifications: snap.notifications });
+    set({ currentUserId: userId, hasOnboarded: true, cart: keepCart && get().currentUserId === userId ? get().cart : null, users: [snap.me], laundries: snap.laundries, reviews: snap.reviews, orders: snap.orders, notifications: snap.notifications, paymentConfig: snap.paymentConfig });
+    autoSettle(snap.orders);
     subscribeRealtime(userId, () => scheduleSync(400));
     return snap.me;
   };
@@ -429,7 +467,8 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
           pickup: i.pickup,
           delivery: i.delivery,
           addressId: i.addressId,
-          paymentId: i.paymentId,
+          paymentMode: i.paymentMode,
+          paymentId: i.paymentMode === 'demo' ? (i.paymentId ?? null) : null,
           carePrefs: i.carePrefs,
           tipCents: i.tipCents,
           promoCode: i.promoCode ?? null,
@@ -444,7 +483,10 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
     },
     cancelOrder: (orderId, reason) => {
       local.cancelOrder(orderId, reason);
-      remote(() => cloud.cancelOrder(orderId, reason));
+      remote(async () => {
+        await cloud.cancelOrder(orderId, reason);
+        await settleAfter(orderId); // releases the payment hold
+      });
     },
     reportIssue: (orderId, kind, details) => {
       local.reportIssue(orderId, kind, details);
@@ -452,7 +494,10 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
     },
     rateOrder: (orderId, rating, text, tags, extraTipCents) => {
       local.rateOrder(orderId, rating, text, tags, extraTipCents);
-      remote(() => cloud.rateOrder(orderId, rating, text, tags, extraTipCents));
+      remote(async () => {
+        await cloud.rateOrder(orderId, rating, text, tags, extraTipCents);
+        if (extraTipCents > 0) await settleAfter(orderId); // charges the extra tip
+      });
     },
     tick: () => {
       // Demo laundries (no owner) are advanced by the server; real laundries advance their own orders.
@@ -493,11 +538,17 @@ function withCloud(local: State, set: StoreApi<State>['setState'], get: StoreApi
     },
     partnerSetStatus: (orderId, status) => {
       local.partnerSetStatus(orderId, status);
-      remote(() => cloud.setOrderStatus(orderId, status));
+      remote(async () => {
+        await cloud.setOrderStatus(orderId, status);
+        await settleAfter(orderId); // confirmation charges itemised orders; declining releases the hold
+      });
     },
     setOrderWeight: (orderId, weightLb) => {
       local.setOrderWeight(orderId, weightLb);
-      remote(() => cloud.setOrderWeight(orderId, weightLb));
+      remote(async () => {
+        await cloud.setOrderWeight(orderId, weightLb);
+        await settleAfter(orderId); // charges the final weighed amount
+      });
     },
     replyToReview: (reviewId, text) => {
       local.replyToReview(reviewId, text);
@@ -532,6 +583,7 @@ export const useApp = create<State>()(
             next = applyWeight(next, s.laundries.find((l) => l.id === order.laundryId), weight);
           }
         }
+        if (status === 'delivered' && next.paymentMode === 'cash') next = { ...next, paymentStatus: 'cash_collected', amountPaidCents: next.pricing.totalCents, balanceDueCents: 0 };
         const copy = customerCopy[status]?.(next);
         return { order: next, notes: copy ? [note(order.customerId, 'order', copy[0], copy[1], order.id)] : [] };
       };
@@ -542,6 +594,7 @@ export const useApp = create<State>()(
         hasOnboarded: false,
         themePref: 'light',
         currentUserId: null,
+        paymentConfig: cloudEnabled ? LEGACY_PAYMENT_CONFIG : OFFLINE_PAYMENT_CONFIG,
         ...(cloudEnabled ? emptyData() : fresh()),
 
         bootstrap: async () => {
@@ -718,11 +771,13 @@ export const useApp = create<State>()(
           if (!u || !cart) return fail('Your basket is empty.');
           const laundry = s.laundries.find((l) => l.id === cart.laundryId);
           const address = u.addresses.find((a) => a.id === i.addressId);
-          const payment = u.payments.find((p) => p.id === i.paymentId);
+          const payment = i.paymentMode === 'demo' ? u.payments.find((p) => p.id === i.paymentId) : undefined;
           if (!laundry) return fail('This laundry is no longer available.');
           if (!laundry.acceptingOrders) return fail(`${laundry.name} is not accepting new orders right now.`);
           if (!address) return fail('Please add a pickup address.');
-          if (!payment) return fail('Please add a payment method.');
+          if (i.paymentMode === 'stripe') return fail('Online payment needs the app to be connected to Supabase.');
+          if (i.paymentMode === 'cash' && !s.paymentConfig.cash) return fail('Cash payment is not available right now.');
+          if (i.paymentMode === 'demo' && !payment) return fail('Please add a payment method.');
           const lines: OrderLine[] = cart.lines.flatMap((l) => {
             const svc = laundry.services.find((x) => x.id === l.itemId && x.available);
             return svc ? [{ itemId: svc.id, name: svc.name, category: svc.category, unit: svc.unit, priceCents: svc.priceCents, qty: l.qty }] : [];
@@ -739,6 +794,8 @@ export const useApp = create<State>()(
             state: address.state,
           });
           if (pricing.subtotalCents < laundry.minOrderCents) return fail(`${laundry.name} has a ${money(laundry.minOrderCents)} minimum order.`);
+          if (i.paymentMode === 'cash' && pricing.totalCents > s.paymentConfig.cashMaxCents)
+            return fail(`Cash is available for orders up to ${money(s.paymentConfig.cashMaxCents)}. Please choose another way to pay.`);
           const owner = laundry.ownerId ? s.users.find((x) => x.id === laundry.ownerId) : undefined;
           const now = Date.now();
           const order: Order = {
@@ -758,7 +815,10 @@ export const useApp = create<State>()(
             pricing,
             estimated: lines.some((l) => l.unit === 'lb'),
             promoCode: promo?.code,
-            paymentLabel: `${payment.brand[0].toUpperCase()}${payment.brand.slice(1)} •••• ${payment.last4}`,
+            paymentLabel: payment ? `${payment.brand[0].toUpperCase()}${payment.brand.slice(1)} •••• ${payment.last4}` : 'Cash on delivery',
+            paymentMode: i.paymentMode,
+            paymentStatus: i.paymentMode === 'cash' ? 'cash_due' : 'none',
+            balanceDueCents: i.paymentMode === 'cash' ? pricing.totalCents : 0,
             status: 'placed',
             timeline: [{ status: 'placed', at: now }],
             createdAt: now,

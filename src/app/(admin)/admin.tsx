@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import type { Href } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AdminState, MiniStat, dollars } from '@/components/admin-ui';
 import { StatTile } from '@/components/domain';
 import { Badge, Card, IconName, Row, SectionTitle, T, Tap } from '@/components/ui';
-import { admin, useAdminQuery } from '@/lib/admin';
+import { AdminPaymentSettings, admin, useAdminQuery } from '@/lib/admin';
 import { STATUS_FLOW, STATUS_META, fromDateKey, greeting, money } from '@/lib/format';
 import type { OrderStatus } from '@/lib/types';
 import { useCurrentUser } from '@/store';
@@ -17,12 +18,66 @@ type Attention = { icon: IconName; label: string; count: number; tone: 'danger' 
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+// New screen: the typed route list (.expo/types) only learns about it the next time `expo start` runs.
+const PAYMENTS_HREF = '/admin-payments' as string as Href;
+
+/** Compact summary of Admin > Payments. */
+function PaymentsCard({ p }: { p: AdminPaymentSettings }) {
+  const { colors } = useTheme();
+  const mode = !p.connected
+    ? { label: 'Not connected', tone: 'neutral' as const }
+    : p.mode === 'live'
+      ? { label: 'Live', tone: 'success' as const }
+      : { label: 'Test mode', tone: 'warning' as const };
+  const figures = [
+    { label: 'Held now', value: dollars(p.stats.heldCents), alert: false },
+    { label: 'Collected, 30 days', value: dollars(p.stats.collected30dCents), alert: false },
+    { label: 'Balance due', value: String(p.stats.balanceDue), alert: p.stats.balanceDue > 0 },
+    { label: 'Disputes', value: String(p.stats.disputes), alert: p.stats.disputes > 0 },
+  ];
+  return (
+    <Card
+      onPress={() => router.push(PAYMENTS_HREF)}
+      accessibilityLabel={`Payments, ${mode.label}. ${figures.map((f) => `${f.label}: ${f.value}`).join('. ')}`}
+      style={{ marginTop: spacing.md, gap: spacing.md }}>
+      <Row gap={spacing.md}>
+        <View style={{ width: 34, height: 34, borderRadius: radius.md, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="card-outline" size={18} color={colors.onPrimarySoft} />
+        </View>
+        <T v="title" style={{ flex: 1 }}>
+          Payments
+        </T>
+        <Badge label={mode.label} tone={mode.tone} />
+        <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+      </Row>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.sm }}>
+        {figures.map((f) => (
+          <View key={f.label} style={{ width: '50%' }}>
+            <T v="caption" c="textSecondary" numberOfLines={1}>
+              {f.label}
+            </T>
+            <T v="bodyBold" c={f.alert ? 'danger' : 'text'} numberOfLines={1}>
+              {f.value}
+            </T>
+          </View>
+        ))}
+      </View>
+    </Card>
+  );
+}
+
 export default function AdminOverview() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const me = useCurrentUser();
   const { data: s, error, loading, refresh } = useAdminQuery(admin.stats);
+  // null until supabase/payments.sql is installed: the card stays hidden.
+  const payments = useAdminQuery(admin.paymentSettings);
   const [day, setDay] = useState<number | null>(null);
+  const reload = () => {
+    void refresh();
+    void payments.refresh();
+  };
 
   const items: Attention[] = s
     ? [
@@ -43,7 +98,7 @@ export default function AdminOverview() {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView
         contentContainerStyle={{ paddingTop: insets.top + spacing.md, paddingHorizontal: spacing.xl, paddingBottom: spacing.huge }}
-        refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={refresh} tintColor={colors.text} />}
+        refreshControl={<RefreshControl refreshing={loading && !!s} onRefresh={reload} tintColor={colors.text} />}
         showsVerticalScrollIndicator={false}>
         <Row between>
           <View style={{ flex: 1 }}>
@@ -87,6 +142,7 @@ export default function AdminOverview() {
                 <StatTile label="Laundries live" value={`${s.laundriesLive}/${s.laundries}`} icon="storefront-outline" tone="info" sub={`${s.partners} partner accounts`} />
               </View>
             </View>
+            {!!payments.data && <PaymentsCard p={payments.data} />}
 
             <SectionTitle title="Needs attention" />
             {attention.length === 0 ? (

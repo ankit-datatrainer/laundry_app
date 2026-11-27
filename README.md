@@ -13,7 +13,7 @@ npx expo start
 
 - **Expo Go:** scan the QR code. Expo Go must support SDK 58; if the store version of Expo Go is older than this project's SDK, use a development build instead (`npx expo run:android` / `npx expo run:ios`, or `eas build --profile development`).
 - **Web preview:** `npx expo start --web`
-- **Checks:** `npx tsc --noEmit`, `npx expo lint`, `npx expo-doctor`, `npm run test:db` (database rules, on a local Postgres)
+- **Checks:** `npx tsc --noEmit`, `npx expo lint`, `npx expo-doctor`, `npm test` (database rules and the payment server, on a local Postgres)
 
 ## Connect the database
 
@@ -22,6 +22,10 @@ npx expo start
 3. Paste your Project URL and publishable key into `.env`, then run `npx expo start -c`.
 
 Full step-by-step instructions are in **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**.
+
+## Payments
+
+Stripe online payments (cards, Apple Pay, Google Pay, Cash App Pay, Amazon Pay, Link) and cash on delivery, all switched on and off by the super admin in **Admin > Payments**. Setup takes three steps: run `supabase/payments.sql`, deploy the `stripe` Edge Function, paste the Stripe secret key in the admin. Full guide and test cards: **[PAYMENTS.md](PAYMENTS.md)**.
 
 ## Deploy the web version
 
@@ -76,7 +80,7 @@ Orders at every other laundry advance automatically (about 2.5 minutes end to en
 | --- | --- | --- |
 | Backend | **Built:** Supabase (Postgres) with row-level security and server functions (`supabase/`, `src/lib/cloud.ts`). Offline demo mode when `.env` is empty | Your own Supabase project (see SUPABASE_SETUP.md) |
 | Auth | **Built:** Supabase email + password, no verification code (configurable) | Add password-reset emails (custom SMTP) before launch |
-| Payments | No processor. Only card brand, last 4 and expiry are stored; nothing is charged | Stripe (PaymentSheet, Connect for partner payouts), Apple Pay / Google Pay |
+| Payments | **Built:** Stripe Checkout (cards, Apple Pay, Google Pay, Cash App Pay, Amazon Pay, Link) with a hold at booking and the final amount captured after weigh-in, plus cash on delivery and admin refunds. Set up in Admin > Payments; see PAYMENTS.md. Test cards remain for the offline demo | Live Stripe key; Stripe Connect if laundries should be paid out automatically |
 | Order progress | Real laundries move orders themselves (live to the customer via Supabase Realtime). Demo laundries advance automatically via a server function | Push notifications |
 | Map and ETA | Illustration driven by order status (`TrackingMap`) | `react-native-maps` + driver GPS |
 | Laundries, reviews, drivers | 8 fictional demo laundries (`src/data/seed.ts`, loaded by `supabase/seed.sql`); drivers are sample names | Real partners and a driver app or courier API |
@@ -105,9 +109,13 @@ src/
   lib/cloud.ts         Database reads, writes, realtime, row mapping
 supabase/
   schema.sql           Tables, security rules, server functions
+  admin.sql            Super admin role and admin functions
+  payments.sql         Payments: Stripe holds and captures, cash, settings (see PAYMENTS.md)
+  functions/stripe/    Payment server (Supabase Edge Function): Stripe Checkout, capture, refunds, webhook
   seed.sql             Demo laundries (generated)
-  setup.sql            schema + seed in one file: paste this into Supabase
-  tests/db.test.cjs    58 checks run on a local Postgres (npm run test:db)
+  setup.sql            schema + admin + payments + seed in one file: paste this into Supabase
+  tests/db.test.cjs    Database rules on a local Postgres (npm run test:db)
+  tests/stripe-function.test.mjs   Payment server end to end with a simulated Stripe (npm run test:payments)
 scripts/generate-icons.mjs        Regenerates app icons (npm run icons)
 scripts/build-supabase-sql.mjs    Regenerates seed.sql and setup.sql (npm run db:build)
 ```

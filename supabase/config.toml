@@ -1,0 +1,7 @@
+# Supabase CLI settings used by `supabase functions deploy`.
+project_id = "crisply"
+
+[functions.stripe]
+# Stripe calls /functions/v1/stripe/webhook without a Supabase login. The function checks the
+# Stripe signature itself, and checks the user's login token for every app request.
+verify_jwt = false

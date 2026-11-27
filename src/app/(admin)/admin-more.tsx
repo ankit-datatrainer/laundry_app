@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
+import type { Href } from 'expo-router';
 import React from 'react';
 import { View } from 'react-native';
 
@@ -10,10 +11,15 @@ import { admin, useAdminQuery } from '@/lib/admin';
 import { useApp, useCurrentUser } from '@/store';
 import { spacing } from '@/theme';
 
+// New screen: the typed route list (.expo/types) only learns about it the next time `expo start` runs.
+const PAYMENTS_HREF = '/admin-payments' as string as Href;
+
 export default function AdminMore() {
   const me = useCurrentUser();
   const signOut = useApp((s) => s.signOut);
   const { data: reports } = useAdminQuery(admin.reportedReviews);
+  const { data: payments } = useAdminQuery(admin.paymentSettings);
+  const disputes = payments?.stats.disputes ?? 0;
   const legal = (doc: 'terms' | 'privacy' | 'partner' | 'community') => () => router.push({ pathname: '/legal/[doc]', params: { doc } });
 
   const logout = async () => {
@@ -41,6 +47,16 @@ export default function AdminMore() {
           </View>
         </Row>
       </Card>
+
+      <Group title="Money">
+        <ListRow
+          icon="card-outline"
+          title="Payments"
+          subtitle={payments?.connected ? `Stripe ${payments.mode === 'live' ? 'live' : 'test'} mode, cash on delivery and refunds` : 'Connect Stripe, cash on delivery and refunds'}
+          onPress={() => router.push(PAYMENTS_HREF)}
+          right={disputes > 0 ? <Badge label={`${disputes} ${disputes === 1 ? 'dispute' : 'disputes'}`} tone="danger" /> : undefined}
+        />
+      </Group>
 
       <Group title="Trust and safety">
         <ListRow

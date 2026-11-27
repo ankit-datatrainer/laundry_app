@@ -27,6 +27,14 @@ const ok = (cond, msg) => {
     alter default privileges in schema public grant all on tables to anon, authenticated;
     alter default privileges in schema public grant all on functions to anon, authenticated;
     alter default privileges in schema public grant all on sequences to anon, authenticated;
+    -- Supabase Vault stand-in (the real one encrypts the secret column).
+    create schema vault;
+    create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, secret text, description text, created_at timestamptz default now());
+    create function vault.create_secret(new_secret text, new_name text default null, new_description text default '') returns uuid
+      language sql as $$ insert into vault.secrets (name, secret, description) values (new_name, new_secret, new_description) returning id $$;
+    create function vault.update_secret(secret_id uuid, new_secret text default null, new_name text default null, new_description text default null) returns void
+      language sql as $$ update vault.secrets set secret = coalesce(new_secret, secret), name = coalesce(new_name, name), description = coalesce(new_description, description) where id = secret_id $$;
+    create view vault.decrypted_secrets as select id, name, secret as decrypted_secret, description, created_at from vault.secrets;
   `);
 
   const sql = fs.readFileSync(SETUP, 'utf8');
@@ -256,6 +264,117 @@ const ok = (cond, msg) => {
   ok((await one(`select kind from public.promos where code='WELCOME10'`)).kind === 'flat', 'admin created a promo code');
   ok(((await as(admin, () => err(() => db.query(`select public.admin_save_promo('{"code":"x","kind":"flat","value":1000}')`)))) || '').includes('3 to 20'), 'invalid promo codes are rejected');
   ok((await as(null, async () => (await db.query(`select id from public.laundries`)).rows.length)) > 0, 'signed-out visitors can still browse laundries');
+
+  // --- Payments: settings, Stripe holds, cash, expiry ---
+  const asService = async (fn) => {
+    await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role service_role;`);
+    try {
+      return await fn();
+    } finally {
+      await db.exec('reset role');
+    }
+  };
+  const cfg0 = await as(null, async () => (await one(`select public.payment_config() c`)).c);
+  ok(cfg0.stripe === false && cfg0.cash === true && cfg0.demo === true, 'payment options default to test cards and cash until Stripe is connected');
+  ok(!JSON.stringify(cfg0).includes('sk_'), 'public payment config contains no secrets');
+  ok(((await as(ids.alice, () => err(() => db.query(`select public.stripe_server_config()`)))) || '').includes('permission denied'), 'customers cannot read the Stripe server config');
+  ok(((await as(ids.alice, () => err(() => db.query(`select public.stripe_record_payment('{}')`)))) || '').includes('permission denied'), 'customers cannot record payments themselves');
+  ok(((await as(admin, () => err(() => db.query(`select public.admin_save_payment_settings('{"stripeEnabled": true}')`)))) || '').includes('Connect your Stripe'), 'online payments cannot be switched on before Stripe is connected');
+  ok(((await as(ids.alice, () => err(() => db.query(`select public.admin_save_payment_settings('{"cashEnabled": false}')`)))) || '').includes('Only Crisply admins'), 'customers cannot change payment settings');
+
+  const fakeKey = 'sk_test_' + 'x'.repeat(24) + 'AbCd';
+  await asService(() => db.query(`select public.stripe_save_connection($1)`, [{ secretKey: fakeKey, webhookSecret: 'whsec_test123', accountId: 'acct_1', accountName: 'Crisply Test', accountCountry: 'US', chargesEnabled: true, pmcId: 'pmc_1', webhookEndpointId: 'we_1', webhookUrl: 'https://x.supabase.co/functions/v1/stripe/webhook', siteUrl: 'https://crisply.example.com' }]));
+  const server = await asService(async () => (await one(`select public.stripe_server_config() c`)).c);
+  ok(server.secretKey === fakeKey && server.webhookSecret === 'whsec_test123', 'Stripe secrets are stored in Vault and readable by the payment function');
+  const adminPay = await as(admin, async () => (await one(`select public.admin_payment_settings() s`)).s);
+  ok(adminPay.connected && adminPay.stripeEnabled && !adminPay.demoEnabled && adminPay.mode === 'test' && adminPay.webhookReady, 'first Stripe connection turns online payments on and test cards off');
+  ok(!JSON.stringify(adminPay).includes(fakeKey) && adminPay.secretKeyHint.endsWith('AbCd'), 'admins see only a hint of the secret key');
+  const cfg1 = await as(ids.alice, async () => (await one(`select public.payment_config() c`)).c);
+  ok(cfg1.stripe === true && cfg1.demo === false, 'checkout now offers online payment');
+  ok(((await as(ids.alice, () => err(() => db.query(`select public.place_order($1)`, [orderPayload('l_brightside', [{ itemId: 'l_brightside_wf', qty: 20 }])])))) || '').includes('Test cards are turned off'), 'test cards are refused once switched off');
+
+  // A new partner laundry to check what laundries can see.
+  const quinn = '77777777-7777-7777-7777-777777777777';
+  await signup(quinn, 'quinn@test.dev', { name: 'Quinn Partner', role: 'partner' });
+  const qlid = await as(quinn, async () => (await one(`select public.register_laundry($1) id`, [{
+    name: 'Quinn Clean', city: 'Brooklyn', state: 'NY', zip: '11211', turnaroundHrs: 24, minOrderCents: 1000, deliveryFeeCents: 399, freeDeliveryOverCents: 4500,
+    hours: [{ day: 1, open: '07:00', close: '21:00' }], services: [{ category: 'wash_fold', name: 'Wash & Fold', priceCents: 200, unit: 'lb' }, { category: 'dry_clean', name: 'Shirt', priceCents: 500, unit: 'item' }],
+  }])).id);
+  const qLb = (await one(`select id from public.services where laundry_id=$1 and unit='lb'`, [qlid])).id;
+  const qItem = (await one(`select id from public.services where laundry_id=$1 and unit='item'`, [qlid])).id;
+
+  const s1 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qLb, qty: 15 }], { useCredit: false, tipCents: 0 }), paymentId: null, paymentMode: 'stripe' }])).o);
+  ok(s1.status === 'awaiting_payment' && s1.payment_mode === 'stripe' && s1.payment_status === 'pending' && !!s1.payment_expires_at, `online order waits for payment (${s1.number}, ${s1.pricing.totalCents} cents)`);
+  ok((await as(quinn, async () => (await db.query(`select id from public.orders where id=$1`, [s1.id])).rows.length)) === 0, 'the laundry cannot see an order before it is paid for');
+  ok(!(await as(quinn, async () => (await db.query(`select 1 from public.notifications where order_id=$1`, [s1.id])).rows.length)), 'the laundry is not notified before payment');
+  ok(((await asService(() => err(() => db.query(`select public.stripe_order_context($1, $2)`, [s1.id, quinn])))) || '').includes('not found'), 'the laundry cannot open payment details of an unpaid order');
+  ok(((await asService(() => err(() => db.query(`select public.stripe_order_context($1, $2)`, [s1.id, ids.eve])))) || '').includes('not found'), 'other customers cannot open payment details');
+  const ctx = await asService(async () => (await one(`select public.stripe_order_context($1, $2) c`, [s1.id, ids.alice])).c);
+  ok(ctx.role === 'customer' && ctx.customer.email === 'alice@test.dev' && ctx.payments.length === 0, 'payment function sees the order and customer email');
+
+  const total1 = s1.pricing.totalCents;
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ orderId: s1.id, kind: 'checkout', status: 'open', amountCents: total1, checkoutSessionId: 'cs_1', checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_1', checkoutExpiresAt: new Date(Date.now() + 3600e3).toISOString() }]));
+  ok((await one(`select status from public.orders where id=$1`, [s1.id])).status === 'awaiting_payment', 'an open checkout does not release the order');
+  const funded = await asService(async () => (await one(`select public.stripe_record_payment($1) r`, [{ orderId: s1.id, checkoutSessionId: 'cs_1', paymentIntentId: 'pi_1', status: 'requires_capture', capturableCents: total1, methodType: 'card', methodLabel: 'Visa •••• 4242', paymentMethodId: 'pm_1' }])).r);
+  ok(funded.order.status === 'placed' && funded.order.payment_status === 'authorized' && funded.order.amount_held_cents === total1 && funded.order.payment_label === 'Visa •••• 4242', 'a payment hold sends the order to the laundry');
+  ok((await as(quinn, async () => (await db.query(`select title from public.notifications where order_id=$1`, [s1.id])).rows[0]?.title)) === 'New order request', 'the laundry is notified once the hold is in place');
+  ok((await as(ids.alice, async () => (await db.query(`select id from public.payments where order_id=$1`, [s1.id])).rows.length)) === 1, 'customers can see their own payments');
+  ok((await as(ids.eve, async () => (await db.query(`select id from public.payments where order_id=$1`, [s1.id])).rows.length)) === 0, "customers cannot see other people's payments");
+
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [s1.id, st]));
+  const w1 = await as(quinn, async () => (await one(`select public.set_order_weight($1, 18) o`, [s1.id])).o);
+  const after = await one(`select payment_status, amount_held_cents from public.orders where id=$1`, [s1.id]);
+  ok(w1.pricing.totalCents > total1 && after.payment_status === 'authorized', `weigh-in raises the price (${total1} -> ${w1.pricing.totalCents}) while the hold waits to be captured`);
+  // The payment function captures the hold and charges the difference with the saved card.
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ paymentIntentId: 'pi_1', status: 'succeeded', capturableCents: 0, capturedCents: total1 }]));
+  ok((await one(`select payment_status, balance_due_cents from public.orders where id=$1`, [s1.id])).payment_status === 'balance_due', 'a failed or missing top-up shows a balance due');
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ orderId: s1.id, kind: 'balance', paymentIntentId: 'pi_2', status: 'succeeded', amountCents: w1.pricing.totalCents - total1, capturedCents: w1.pricing.totalCents - total1, methodLabel: 'Visa •••• 4242' }]));
+  const paid = await one(`select payment_status, amount_paid_cents, balance_due_cents, paid_at from public.orders where id=$1`, [s1.id]);
+  ok(paid.payment_status === 'paid' && paid.amount_paid_cents === w1.pricing.totalCents && paid.balance_due_cents === 0 && !!paid.paid_at, 'captured hold plus top-up equals the final price');
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ paymentIntentId: 'pi_1', refundedCents: 500, autoRefundedCents: 0 }]));
+  ok((await one(`select payment_status from public.orders where id=$1`, [s1.id])).payment_status === 'partially_refunded', 'a goodwill refund by support is shown and never charged again');
+
+  // Lower final price: the app refunds the difference itself (auto refund), which keeps the order "paid".
+  const s2 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qLb, qty: 20 }], { useCredit: false, tipCents: 0 }), paymentId: null, paymentMode: 'stripe' }])).o);
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ orderId: s2.id, paymentIntentId: 'pi_3', status: 'requires_capture', amountCents: s2.pricing.totalCents, capturableCents: s2.pricing.totalCents }]));
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [s2.id, st]));
+  const w2 = await as(quinn, async () => (await one(`select public.set_order_weight($1, 16) o`, [s2.id])).o);
+  await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ paymentIntentId: 'pi_3', status: 'succeeded', capturableCents: 0, capturedCents: w2.pricing.totalCents }]));
+  ok((await one(`select payment_status, amount_held_cents from public.orders where id=$1`, [s2.id])).payment_status === 'paid', `lighter load: only the final ${w2.pricing.totalCents} cents is captured and the rest released`);
+
+  // Customer cancels before payment: promo and credit come back, laundry is never told.
+  const s3 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qItem, qty: 4 }], { promoCode: 'CRISP5', tipCents: 0 }), paymentId: null, paymentMode: 'stripe' }])).o);
+  await as(ids.alice, () => db.query(`select public.cancel_order($1, 'Changed my mind')`, [s3.id]));
+  const prof3 = await one(`select used_promos from public.profiles where id=$1`, [ids.alice]);
+  ok((await one(`select status from public.orders where id=$1`, [s3.id])).status === 'cancelled' && !prof3.used_promos.includes('CRISP5'), 'cancelling an unpaid order gives the promo code back');
+
+  // Unpaid orders expire.
+  const s4 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qItem, qty: 4 }], { tipCents: 0 }), paymentId: null, paymentMode: 'stripe' }])).o);
+  await db.query(`update public.orders set payment_expires_at = now() - interval '1 minute' where id=$1`, [s4.id]);
+  const expired = await as(ids.alice, async () => (await one(`select public.expire_my_unpaid_orders() n`)).n);
+  ok(expired === 1 && (await one(`select status, cancel_reason from public.orders where id=$1`, [s4.id])).cancel_reason === 'Payment was not completed', 'orders left unpaid are cancelled when checkout expires');
+
+  // Cash on delivery.
+  const cashErr = await as(ids.alice, () => err(() => db.query(`select public.place_order($1)`, [{ ...orderPayload(qlid, [{ itemId: qItem, qty: 50 }], { tipCents: 0, useCredit: false }), paymentId: null, paymentMode: 'cash' }])));
+  ok((cashErr || '').includes('Cash is available for orders up to'), 'cash orders above the $250 limit are refused');
+  const c1 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qItem, qty: 3 }], { tipCents: 0 }), paymentId: null, paymentMode: 'cash' }])).o);
+  ok(c1.status === 'placed' && c1.payment_status === 'cash_due' && c1.payment_label === 'Cash on delivery', 'cash orders go straight to the laundry');
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [c1.id, st]));
+  const cash = await one(`select payment_status, amount_paid_cents, pricing from public.orders where id=$1`, [c1.id]);
+  ok(cash.payment_status === 'cash_collected' && cash.amount_paid_cents === cash.pricing.totalCents, 'delivering a cash order records the cash collected');
+  await as(admin, () => db.query(`select public.admin_mark_cash($1, false)`, [c1.id]));
+  ok((await one(`select payment_status from public.orders where id=$1`, [c1.id])).payment_status === 'cash_due', 'admins can correct a cash record');
+
+  const list = await as(admin, async () => (await one(`select public.admin_payments(50) p`)).p);
+  ok(list.length >= 3 && list.some((x) => x.number === s1.number), `admins see the payments list (${list.length} payments)`);
+  const statsPay = await as(admin, async () => (await one(`select public.admin_payment_settings() s`)).s);
+  ok(statsPay.stats.collected30dCents > 0, `payment stats: ${statsPay.stats.collected30dCents} cents collected in 30 days`);
+  await as(admin, () => db.query(`select public.admin_save_payment_settings('{"cashEnabled": false, "methods": {"amazon_pay": false}}')`));
+  ok((await one(`select public.payment_config() c`)).c.methods.amazon_pay === false && (await one(`select public.payment_config() c`)).c.cash === false, 'admins switch payment methods and cash on or off');
+  ok(((await as(admin, () => err(() => db.query(`select public.admin_save_payment_settings('{"stripeEnabled": false}')`)))) || '').includes('at least one way to pay'), 'admins cannot leave customers with no way to pay');
+  await asService(() => db.query(`select public.stripe_clear_connection()`));
+  const cleared = await one(`select public.payment_config() c`);
+  ok(cleared.c.stripe === false && cleared.c.demo === true && (await asService(async () => (await one(`select public.stripe_server_config() c`)).c)).secretKey === null, 'disconnecting Stripe deletes the keys and keeps a way to pay');
 
   console.log(failures ? `\n${failures} FAILED` : '\nALL CHECKS PASSED');
   process.exit(failures ? 1 : 0);

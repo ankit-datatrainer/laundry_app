@@ -1,16 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { useBasket } from '@/components/BasketBar';
+import { MethodBadges, PayOption } from '@/components/PaymentMethods';
 import { CarePrefsEditor, carePrefsSummary } from '@/components/CarePrefsEditor';
 import { Sheet, toast } from '@/components/overlays';
 import { Badge, Button, Card, Chip, Divider, EmptyState, Field, Gap, Header, IconName, Notice, OptionCard, PriceRow, Row, Screen, T, Tap, Toggle } from '@/components/ui';
 import { Business, PROMOS } from '@/config/brand';
 import { addressFull, brandLabel, dayName, fromDateKey, money, relativeDay, turnaroundLabel, windowLabel } from '@/lib/format';
+import { loadPaymentConfig } from '@/lib/cloud';
+import { startCheckout } from '@/lib/payments';
 import { DaySlots, computePricing, deliverySlots, firstAvailable, pickupSlots } from '@/lib/pricing';
-import type { CarePreferences, Slot } from '@/lib/types';
+import type { CarePreferences, PaymentMode, Slot } from '@/lib/types';
+import { cloudEnabled } from '@/lib/supabase';
 import { useApp, useCurrentUser } from '@/store';
 import { radius, spacing, useTheme } from '@/theme';
 
@@ -101,11 +105,23 @@ export default function Checkout() {
   const user = useCurrentUser();
   const { laundry, lines, hasWeight } = useBasket();
   const placeOrder = useApp((s) => s.placeOrder);
+  const sync = useApp((s) => s.sync);
   const orders = useApp((s) => s.orders);
+  const config = useApp((s) => s.paymentConfig);
+
+  // The admin may have changed the ways to pay since the app loaded.
+  useEffect(() => {
+    if (!cloudEnabled) return;
+    loadPaymentConfig().then(
+      (paymentConfig) => useApp.setState({ paymentConfig }),
+      () => undefined,
+    );
+  }, []);
 
   const [speed, setSpeed] = useState<'standard' | 'express'>('standard');
   const [addressId, setAddressId] = useState(user?.defaultAddressId);
   const [paymentId, setPaymentId] = useState(user?.defaultPaymentId);
+  const [payChoice, setPayChoice] = useState<PaymentMode | undefined>();
   const [prefs, setPrefs] = useState<CarePreferences | undefined>(user?.carePrefs);
   const [tip, setTip] = useState(300);
   const [promoInput, setPromoInput] = useState('');
@@ -140,6 +156,12 @@ export default function Checkout() {
   const pricing = computePricing({ laundry, lines, speed, tipCents: tip, promoCode: promo, availableCreditCents: useCredit ? user.creditCents : 0, state: address?.state });
   const isFirstOrder = !orders.some((o) => o.customerId === user.id);
 
+  // Ways to pay, as switched on by the admin. Online (Stripe) first, then test cards, then cash.
+  const cashAllowed = config.cash && pricing.totalCents <= config.cashMaxCents;
+  const modes: PaymentMode[] = [...(config.stripe ? (['stripe'] as const) : []), ...(config.demo ? (['demo'] as const) : []), ...(config.cash ? (['cash'] as const) : [])];
+  const usable = (m: PaymentMode) => modes.includes(m) && (m !== 'cash' || cashAllowed);
+  const payMode: PaymentMode | undefined = payChoice && usable(payChoice) ? payChoice : modes.find(usable);
+
   const applyPromo = () => {
     const code = promoInput.trim().toUpperCase();
     const p = PROMOS[code];
@@ -152,22 +174,67 @@ export default function Checkout() {
     toast(`${code} applied`);
   };
 
+  const openOrder = (id: string, placed: boolean) => {
+    if (router.canDismiss()) router.dismissAll();
+    router.replace({ pathname: '/order/[id]', params: placed ? { id, placed: '1' } : { id } });
+  };
+
   const submit = () => {
     setError('');
     if (!address) return setError('Add a pickup address to continue.');
-    if (!payment) return setError('Add a payment method to continue.');
+    if (!payMode) return setError(config.cash && !cashAllowed ? `Cash is available for orders up to ${money(config.cashMaxCents)}.` : 'No way to pay is available right now. Please try again later.');
+    if (payMode === 'demo' && !payment) return setError('Add a test card to continue.');
     if (!effectivePickup || !effectiveDelivery) return setError('Choose a pickup and delivery window.');
     setBusy(true);
     // A short minimum delay mirrors the payment authorisation round trip, even offline.
     const minDelay = new Promise((r) => setTimeout(r, 600));
-    placeOrder({ speed, pickup: effectivePickup, delivery: effectiveDelivery, addressId: address.id, paymentId: payment.id, carePrefs, tipCents: tip, promoCode: promo, useCredit }).then(async (res) => {
+    placeOrder({
+      speed,
+      pickup: effectivePickup,
+      delivery: effectiveDelivery,
+      addressId: address.id,
+      paymentMode: payMode,
+      paymentId: payMode === 'demo' ? payment?.id : undefined,
+      carePrefs,
+      tipCents: tip,
+      promoCode: promo,
+      useCredit,
+    }).then(async (res) => {
       await minDelay;
-      setBusy(false);
-      if (!res.ok) return setError(res.error);
-      if (router.canDismiss()) router.dismissAll();
-      router.replace({ pathname: '/order/[id]', params: { id: res.data.id, placed: '1' } });
+      if (!res.ok) {
+        setBusy(false);
+        return setError(res.error);
+      }
+      if (res.data.status !== 'awaiting_payment') {
+        setBusy(false);
+        return openOrder(res.data.id, true);
+      }
+      // Online: the order is saved; now the customer pays on the secure Stripe page.
+      try {
+        const outcome = await startCheckout(res.data.id);
+        if (outcome === 'redirected') return; // the browser is on its way to Stripe
+        await sync();
+        setBusy(false);
+        openOrder(res.data.id, outcome === 'paid');
+      } catch (e) {
+        setBusy(false);
+        toast((e as Error).message, 'error');
+        openOrder(res.data.id, false);
+      }
     });
   };
+
+  const buttonLabel = `${payMode === 'stripe' ? 'Continue to payment' : 'Place order'} · ${hasWeight ? '~' : ''}${money(pricing.totalCents)}`;
+  const footnote =
+    payMode === 'stripe'
+      ? hasWeight
+        ? 'You pay on the secure Stripe page. We hold the estimate and charge only the final amount after weigh-in.'
+        : 'You pay on the secure Stripe page. We hold the amount and charge it when the laundry confirms.'
+      : payMode === 'cash'
+        ? `Pay your driver in cash at delivery${hasWeight ? '. The final amount is set at weigh-in' : ''}.`
+        : hasWeight
+          ? 'We place a temporary hold now. You are charged the final amount after weigh-in.'
+          : 'You are charged when the laundry confirms your order.';
 
   return (
     <Screen
@@ -180,9 +247,9 @@ export default function Checkout() {
               {error}
             </T>
           )}
-          <Button label={`Place order · ${hasWeight ? '~' : ''}${money(pricing.totalCents)}`} onPress={submit} loading={busy} icon="lock-closed" />
+          <Button label={buttonLabel} onPress={submit} loading={busy} icon={payMode === 'cash' ? 'cash-outline' : 'lock-closed'} />
           <T v="caption" c="textTertiary" center>
-            {hasWeight ? 'We place a temporary hold now. You are charged the final amount after weigh-in.' : 'You are charged when the laundry confirms your order.'}
+            {footnote}
           </T>
         </View>
       }>
@@ -297,23 +364,45 @@ export default function Checkout() {
           )}
         </Section>
 
-        <Section icon="card-outline" title="Payment" action={payment ? 'Change' : undefined} onAction={() => setSheet('payment')}>
-          {payment ? (
-            <Row gap={spacing.md}>
-              <View style={{ width: 46, height: 32, borderRadius: 6, backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="card" size={18} color={colors.onInk} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <T v="title">
-                  {brandLabel[payment.brand]} •••• {payment.last4}
-                </T>
-                <T v="small" c="textSecondary">
-                  Expires {payment.exp}
-                </T>
-              </View>
-            </Row>
-          ) : (
-            <Button label="Add a payment method" variant="secondary" size="md" icon="add" onPress={() => router.push('/payments')} />
+        <Section icon="card-outline" title="Payment">
+          {config.stripe && (
+            <PayOption icon="lock-closed" title="Pay online" subtitle="Secure checkout by Stripe" selected={payMode === 'stripe'} onPress={() => setPayChoice('stripe')}>
+              <MethodBadges methods={config.methods} />
+            </PayOption>
+          )}
+          {config.demo && (
+            <PayOption
+              icon="card"
+              title={payment ? `${brandLabel[payment.brand]} •••• ${payment.last4}` : 'Test card'}
+              subtitle={config.stripe || config.cash ? 'Test card · no real money moves' : payment ? `Expires ${payment.exp}` : 'Add a card to pay'}
+              selected={payMode === 'demo'}
+              onPress={() => (payment ? setPayChoice('demo') : router.push('/payments'))}
+              right={
+                payMode === 'demo' && user.payments.length > 0 ? (
+                  <Tap onPress={() => setSheet('payment')} feedback={false} hitSlop={12} accessibilityLabel="Change test card">
+                    <T v="smallBold" c="primary">
+                      Change
+                    </T>
+                  </Tap>
+                ) : undefined
+              }
+            />
+          )}
+          {config.cash && (
+            <PayOption
+              icon="cash-outline"
+              title="Cash on delivery"
+              subtitle={cashAllowed ? 'Pay your driver when your laundry comes back' : `Available for orders up to ${money(config.cashMaxCents)}`}
+              selected={payMode === 'cash'}
+              disabled={!cashAllowed}
+              onPress={() => setPayChoice('cash')}
+            />
+          )}
+          {!modes.length && <Notice icon="alert-circle-outline" tone="warning" text="Payments are paused right now. Please try again a little later." />}
+          {config.stripe && config.mode === 'test' && payMode === 'stripe' && (
+            <T v="caption" c="textTertiary">
+              Test mode: use card 4242 4242 4242 4242 with any future date and CVC. No real money moves.
+            </T>
           )}
         </Section>
 
