@@ -36,6 +36,7 @@ export function RouteTracking({ order, role }: { order: Order; role: Role }) {
   const active = ['confirmed','driver_to_pickup','picked_up','ready','out_for_delivery'].includes(status);
   useFocusEffect(useCallback(() => {
     if (!supabase || !order.pilot || (!active && status !== 'delivered')) return;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
     let visible = true;
     let loading = false;
     const update = async () => {
@@ -43,17 +44,34 @@ export function RouteTracking({ order, role }: { order: Order; role: Role }) {
       loading = true;
       try {
         const result = await track(id);
-        if (visible) { setTrip(result); setUnavailable(false); }
+        if (visible) {
+          clearTimeout(expiry);
+          setTrip(result);
+          setUnavailable(false);
+          if (result?.position) {
+            const remaining = Math.max(0, 90000 - (result.at - result.position.at));
+            expiry = setTimeout(() => setTrip(previous => previous && { ...previous, position: undefined }), remaining);
+          }
+        }
       } catch {
         if (visible) { setTrip(null); setUnavailable(true); }
       } finally { loading = false; }
     };
     void update();
     const timer = active ? setInterval(update, 15000) : undefined;
-    return () => { visible = false; clearInterval(timer); };
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void update();
+      else setTrip(null);
+    });
+    return () => {
+      visible = false;
+      clearInterval(timer);
+      clearTimeout(expiry);
+      listener.remove();
+    };
   }, [active, id, order.pilot, status]));
   if (!order.pilot || (!active && status !== 'delivered')) return null;
-  const gps = trip?.position && Date.now() - trip.position.at < 90000 ? trip.position : undefined;
+  const gps = active ? trip?.position : undefined;
   const problem = order.pilot.delay;
   if (!active && !trip?.proof && !unavailable) return null;
   return (
