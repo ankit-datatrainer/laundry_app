@@ -53,7 +53,7 @@ export function RouteTracking({ order, role }: { order: Order; role: Role }) {
     return () => { visible = false; clearInterval(timer); };
   }, [active, id, order.pilot, status]));
   if (!order.pilot || (!active && status !== 'delivered')) return null;
-  const gps = trip?.position;
+  const gps = trip?.position && Date.now() - trip.position.at < 90000 ? trip.position : undefined;
   const problem = order.pilot.delay;
   if (!active && !trip?.proof && !unavailable) return null;
   return (

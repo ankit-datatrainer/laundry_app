@@ -149,9 +149,9 @@ function ActiveTrip({ trip, routes }: { trip: Trip; routes: Routes }) {
           <Field label="Order code" placeholder="CR-12345" value={code.startsWith('crisply/') ? trip.number : code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} />
           <Field label="Sealed bag count" value={bags} keyboardType="number-pad" onChangeText={s => setBags(digits(s))} maxLength={2} />
           {outbound && (proof ? <Notice title="Photo uploaded" text="Confirm delivery to attach the photo to this order." /> : <HandoffCamera id={trip.id} onProof={setProof} />)}
-          {outbound && trip.cash !== undefined && <Checkbox checked={cash} onChange={setCash} label="Cash received"><T>I collected {money(trip.cash)} in cash.</T></Checkbox>}
+          {outbound && typeof trip.cash === 'number' && <Checkbox checked={cash} onChange={setCash} label="Cash received"><T>I collected {money(trip.cash)} in cash.</T></Checkbox>}
           <Button label={pickup ? 'Confirm pickup' : outbound ? 'Confirm delivery' : 'Start return trip'} loading={routes.busy}
-            disabled={!code || !Number(bags) || (outbound && (!proof || (trip.cash !== undefined && !cash)))}
+            disabled={!code || !Number(bags) || (outbound && (!proof || (typeof trip.cash === 'number' && !cash)))}
             onPress={() => routes.run(action, { ...data, bags: Number(bags), code, proof, cash: cash ? trip.cash : undefined })} />
         </Card>
       )}
@@ -184,7 +184,7 @@ function DriverBoard({ routes }: { routes: Routes }) {
       <Segmented value={tab} onChange={setTab} options={[
         { value: 'jobs', label: 'Trips', count: jobs.length }, { value: 'pay', label: 'Earnings' }, { value: 'history', label: 'History' },
       ]} />
-      {tab === 'jobs' && (current ? <ActiveTrip key={current.id + current.leg + current.status} trip={current} routes={routes} /> : (
+      {tab === 'jobs' && (current ? <ActiveTrip key={current.id + current.leg + current.status + String(current.cash)} trip={current} routes={routes} /> : (
         <>
           <Notice title={board.online ? 'Looking for local trips' : 'Ready for a shift?'} text={board.online ? 'Offers refresh every 15 seconds. Check the window before accepting. Only one trip can be active at a time.' : 'Go online for up to four hours. You can finish an accepted trip after going offline.'} />
           {jobs.map(job => (

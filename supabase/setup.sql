@@ -2672,10 +2672,10 @@ begin
       select jsonb_agg(jsonb_build_object('id',o.id,'leg',t.leg,'fee',t.fee,'zip',left(o.address->>'zip',5),
         'laundry',o.laundry_name,'area',l.neighborhood,'slot',case when t.leg='pickup' then o.pickup else o.delivery end,
         'active',t.state='active') ||
-        case when t.state='active' then jsonb_build_object('number',o.number,'status',o.status,'bags',o.pilot->'bags',
+        case when t.state='active' then jsonb_strip_nulls(jsonb_build_object('number',o.number,'status',o.status,'bags',o.pilot->'bags',
           'address',o.address,'contact',o.customer_phone,'customer',o.customer_name,
           'store',concat_ws(', ',l.address,l.city,l.state,l.zip),'phone',l.phone,'delay',o.pilot->'delay',
-          'cash',case when t.leg='return' and o.payment_mode='cash' then o.pricing->'totalCents' end)
+          'cash',case when t.leg='return' and o.payment_mode='cash' then o.pricing->'totalCents' end))
         else '{}'::jsonb end order by t.offered_at)
       from trips t join orders o on o.id=t.order_id join laundries l on l.id=o.laundry_id
       where (t.courier=uid and t.state='active') or
@@ -2802,7 +2802,6 @@ begin
 end $$;
 revoke execute on function public.route_batch(),public.route_settle(uuid,integer,text) from public,anon,authenticated;
 grant execute on function public.route_batch(),public.route_settle(uuid,integer,text) to service_role;
-
 
 
 -- =====================================================================

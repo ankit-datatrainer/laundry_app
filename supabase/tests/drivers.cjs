@@ -47,6 +47,7 @@ module.exports = async ({ db, one, as, ids, quinn, admin, signup, orderPayload, 
   ok(!(await board(driver)).jobs.length && (await board(driver)).earnings[0].cents===425,'receipt removes customer details and accrues pay');
   for (const st of ['processing','ready']) await advance(quinn, order, st);
   await run(ids.eve, 'accept', ret);
+  ok(!('cash' in (await board(ids.eve)).jobs[0]),'noncash return never requests cash');
   await run(ids.eve, 'release', { ...ret, ...tag });
   const proof = ids.eve + '/' + id + '/123456789.jpg';
   await denied(() => run(ids.eve, 'deliver', { ...ret, ...tag, proof }), 'delivery requires uploaded photo');
