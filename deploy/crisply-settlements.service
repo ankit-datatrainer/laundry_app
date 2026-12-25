@@ -1,0 +1,16 @@
+[Unit]
+Description=Crisply weekly partner and driver settlements
+After=network-online.target
+ConditionPathExists=/etc/crisply/settlements.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/www/laundry_app
+EnvironmentFile=/etc/crisply/settlements.env
+ExecStart=/usr/bin/env node deploy/settlements.mjs
+DynamicUser=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=420

@@ -2,6 +2,8 @@ import { router } from 'expo-router';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 
+import { Statements } from '@/components/Statements';
+import { useRoutes } from '@/lib/routes';
 import { StatTile } from '@/components/domain';
 import { Avatar, Badge, Card, Divider, EmptyState, Icon, Notice, PriceRow, Row, Screen, SectionTitle, Segmented, T, Tap } from '@/components/ui';
 import { Business } from '@/config/brand';
@@ -55,6 +57,7 @@ function Bars({ days }: { days: { key: string; label: string; cents: number; tod
 }
 
 export default function Earnings() {
+  const routes = useRoutes();
   const { colors } = useTheme();
   const user = useCurrentUser();
   const laundry = useLaundry(user?.laundryId);
@@ -86,7 +89,7 @@ export default function Earnings() {
     return { key, label: n === 7 ? dayName(d.getDay()) : shortDate(d.getTime()), cents, today, showLabel: n === 7 || (n - 1 - i) % 7 === 3 };
   });
 
-  // Weekly payout cycle: Monday to Sunday, paid the following Monday.
+  // A weekly earnings estimate, independent of actual settlement dates.
   const sinceMonday = (now.getDay() + 6) % 7;
   const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday).getTime();
   const pending = delivered.filter((o) => deliveredAt(o) >= weekStart);
@@ -102,6 +105,7 @@ export default function Earnings() {
       <T c="textSecondary" style={{ marginTop: 4, marginBottom: spacing.lg }}>
         What you keep from completed orders, after the {rate}% commission.
       </T>
+      {!!routes.board?.earnings.length && <Statements routes={routes} />}
       <Segmented
         value={period}
         onChange={setPeriod}
@@ -128,7 +132,7 @@ export default function Earnings() {
         <StatTile label="Average per order" value={money(avg)} icon="analytics-outline" tone="info" />
       </Row>
 
-      <SectionTitle title="Next payout" />
+      <SectionTitle title="Weekly estimate" />
       <Card style={{ gap: spacing.md }}>
         <Row between center={false} gap={spacing.md}>
           <View style={{ flex: 1 }}>
@@ -145,13 +149,13 @@ export default function Earnings() {
             <Icon name="calendar-outline" size={18} />
           </View>
           <View style={{ flex: 1 }}>
-            <T v="bodyMedium">Expected {payoutDate}</T>
+            <T v="bodyMedium">Week ending before {payoutDate}</T>
             <T v="small" c="textSecondary">
-              Weeks run Monday to Sunday and are paid the following Monday.
+              See your statement for recorded transfers.
             </T>
           </View>
         </Row>
-        <Notice text="This is an estimate that grows as you deliver orders. Refunds or garment claims on these orders can change the final amount. Bank payouts are not connected in this demo build." />
+        <Notice text="This is an estimate that grows as you deliver orders. Refunds or garment claims on these orders can change the final amount. Your statement shows actual payments." />
       </Card>
 
       <SectionTitle title="How it adds up" />

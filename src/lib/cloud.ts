@@ -208,6 +208,7 @@ const toUser = (p: Row, addresses: Row[], payments: Row[]): User => ({
   phone: p.phone,
   passwordHash: '',
   role: p.role,
+  driverAccount: !!p.driver_account,
   laundryId: undef(p.laundry_id),
   createdAt: ms(p.created_at),
   addresses: addresses.map(cleanAddress),

@@ -146,3 +146,24 @@ delete from public.laundries where owner_id is null;
 | "Your profile could not be found…" | The account was created before `setup.sql` was run. Delete that user in **Authentication > Users** and sign up again. |
 | App still shows demo accounts | `.env` values were not picked up. Make sure both lines are filled in, then restart with `npx expo start -c`. |
 | "Invalid API key" | You copied the wrong key. Use the **Publishable** (or **anon public**) key, not the secret one. |
+
+## Driver release
+
+For an existing pilot database, run **drivers.sql and then pilot.sql together in one transaction**. Fresh installs use setup.sql, which includes both. Use the same release of each script. Driver and dispatch workspaces require cloud mode.
+
+1. A customer can apply from Account → Drive with Crisply. New applicants can use the driver signup link on Welcome. Review vehicle documents from Admin → More → Dispatch. Check original documents and identity directly before approval. Only pending applications expose uploaded documents for review. Private files are stored in driver-docs and route-proof. Use the Storage dashboard to purge superseded applications, abandoned uploads and photos after the agreed retention period.
+2. Set pickup and return base fees in Dispatch → Rates. A zero fee leaves that leg on manual dispatch. Rates apply to newly confirmed and newly ready partner orders. Driver availability lasts four hours. Available drivers in the pickup ZIP see the fee, time and neighborhood. Offers refresh on the foreground trips screen. If no driver accepts, use manual dispatch on the order. A courier may pass or return an assignment before collecting bags.
+3. Show the order QR on the customer or partner screen. Keep the order number on every bag as a fallback. Laundry receipt ends the first trip. Release, the delivery photo and confirmation finish the second. Foreground GPS requires driver consent. Closing the trip clears the stored position. The tracking view hides positions older than 90 seconds.
+4. Dispatch → Payouts includes both legs, customer tips and partner amounts. Statements can be shared from earnings. Driver pay posts on each completed leg, and partner earnings post on confirmed receipt. Record external settlements with their transfer reference. Never mark a pending transfer paid.
+
+### Optional automatic settlements
+
+The VPS timer runs Monday at 09:00 UTC. It skips runs until a provider is configured. To activate it after an agreement, supply the following in a root-only /etc/crisply/settlements.env file. Never put these values in the app's public variables.
+
+- PAYOUTS_ENABLED=yes
+- SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY for this database
+- PAYOUTS_URL and PAYOUTS_TOKEN for a compatible HTTPS transfer gateway
+
+Provision a verified provider account identifier and recipient profile UUID in public.route_destinations and explicitly set enabled=true only after verification. Jobs require confirmed customer receipt, seven days since accrual, collected payment and no active issue, refund or dispute. Review cash reconciliation before enabling a recipient. Keep new destinations disabled during testing.
+
+The gateway must honor a permanent Idempotency-Key equal to the payable UUID, authenticate using the bearer token and accept a POST body containing id, account, cents and currency (USD). Return these exact fields with status paid and the provider reference **only** on confirmed settlement. Pending, timed out or inconsistent responses stay queued with the same ID, amount and destination. Reconcile queued jobs with the provider before any manual intervention. The ledger locks queued jobs against manual settlement. Test the adapter locally with node --test supabase/tests/settlements.test.mjs.

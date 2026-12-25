@@ -7,6 +7,8 @@ import type { Order, PilotAction, Role } from '@/lib/types';
 import { useApp } from '@/store';
 import { spacing } from '@/theme';
 
+import { HandoffCamera } from './HandoffCamera';
+import { RouteTracking } from './RouteTracking';
 import { confirm, toast } from './overlays';
 import { Badge, Button, Card, Divider, Field, Row, T } from './ui';
 
@@ -28,6 +30,7 @@ function nextAction(o: Order, role: Role): PilotAction | undefined {
     if (o.status === 'delivered' && !o.pilot.completedAt) return 'complete';
     return;
   }
+  if (o.pilot.assignedLeg && ['driver_to_pickup', 'ready', 'out_for_delivery'].includes(o.status)) return;
   switch (o.status) {
     case 'confirmed': return 'assign_pickup';
     case 'driver_to_pickup': return 'collect';
@@ -47,9 +50,12 @@ export function PilotPanel(props: Props) {
   const quote = order.status === 'picked_up' ? record.proposal : undefined;
   const total = quote?.pricing.totalCents;
   const waiting = order.status === 'delivered' && !record.completedAt;
-  if (!action && !record.events.length && !quote) return null;
+  const tracking = <RouteTracking key={order.id} order={order} role={role} />;
+  if (!action && !record.events.length && !quote) return tracking;
   return (
-    <Card style={{ marginTop: spacing.md, gap: spacing.md }}>
+    <>
+      {tracking}
+      <Card style={{ marginTop: spacing.md, gap: spacing.md }}>
       <Row between style={{ flexWrap: 'wrap', gap: spacing.xs }}>
         <T v="h3">{quote ? 'Review weigh-in' : record.completedAt ? 'Order complete' : waiting ? (role === 'customer' ? 'Confirm delivery' : 'Awaiting receipt') : 'Bag tracking'}</T>
         {!!record.bags && <Badge icon="bag-handle-outline" label={record.bags + (record.bags === 1 ? ' bag' : ' bags')} tone="info" />}
@@ -76,7 +82,8 @@ export function PilotPanel(props: Props) {
         </>
       )}
       {!isActive(order.status) && !waiting && !record.completedAt && <T v="small" c="textSecondary">Order closed</T>}
-    </Card>
+      </Card>
+    </>
   );
 }
 
@@ -140,7 +147,8 @@ function ActionForm({ order, action, refresh }: Props & { action: PilotAction })
       ) : action !== 'approve' && action !== 'complete' && (
         <>
           <T c="textSecondary">Check the tags with {order.driver.name} and count every bag before recording this handoff.</T>
-          <Field label="Order code on tag" placeholder="CR-12345" value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} maxLength={12} />
+          <HandoffCamera id={order.id} onCode={setCode} />
+          <Field label="Order code on tag" placeholder="CR-12345" value={code.startsWith('crisply/') ? order.number : code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} maxLength={12} />
           <Field label="Bag count" value={bags} onChangeText={(v) => setBags(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={2} />
         </>
       )}

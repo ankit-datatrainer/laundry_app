@@ -1,4 +1,4 @@
-import { Link, router } from 'expo-router';
+import { Link, router, useLocalSearchParams, type Href } from 'expo-router';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 
@@ -20,6 +20,7 @@ export default function SignIn() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const { drive } = useLocalSearchParams<{ drive?: string }>();
   const land = (role: 'customer' | 'partner' | 'admin') => {
     if (router.canDismiss()) router.dismissAll();
     router.replace(role === 'partner' ? '/dashboard' : role === 'admin' ? '/admin' : '/home');
@@ -32,6 +33,10 @@ export default function SignIn() {
     const res = await signIn(email, password);
     setBusy(false);
     if (!res.ok) return setError(res.error);
+    if (res.data.role === 'customer' && (res.data.driverAccount || drive === '1')) {
+      if (router.canDismiss()) router.dismissAll();
+      return router.replace('/driver' as Href);
+    }
     land(res.data.role);
   };
 

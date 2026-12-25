@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { confirm } from '@/components/overlays';
 import { Avatar, Badge, Card, Divider, Icon, ListRow, Row, Screen, T, Tap } from '@/components/ui';
 import { Brand, Business } from '@/config/brand';
+import type { Href } from 'expo-router';
 import { money, moneyShort } from '@/lib/format';
 import { useApp, useCurrentUser, useUnreadCount } from '@/store';
 import { radius, spacing, useTheme } from '@/theme';
@@ -138,6 +139,7 @@ export default function Account() {
       </Group>
 
       <Group title="More">
+        <ListRow icon="car-outline" title="Drive with Crisply" subtitle="Apply, view trips and see earnings" onPress={() => router.push('/driver' as Href)} />
         <ListRow icon="storefront-outline" title="Become a laundry partner" subtitle="List your laundry and take orders" onPress={onPartner} />
         <ListRow icon="log-out-outline" title="Sign out" onPress={onSignOut} chevron={false} />
         <ListRow icon="trash-outline" title="Delete account" danger onPress={() => router.push('/delete-account')} />

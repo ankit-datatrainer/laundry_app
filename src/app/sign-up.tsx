@@ -1,4 +1,4 @@
-import { Link, router } from 'expo-router';
+import { Link, router, useLocalSearchParams, type Href } from 'expo-router';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 
@@ -12,6 +12,7 @@ import { useApp } from '@/store';
 import { spacing } from '@/theme';
 
 export default function SignUp() {
+  const { drive } = useLocalSearchParams<{ drive?: string }>();
   const signUp = useApp((s) => s.signUp);
   const setNotifPrefs = useApp((s) => s.setNotifPrefs);
   const [f, setF] = useState({ name: '', email: '', phone: '', password: '', referralCode: '' });
@@ -44,7 +45,7 @@ export default function SignUp() {
     }
     if (sms) setNotifPrefs({ ...res.data.notifPrefs, sms: true });
     if (router.canDismiss()) router.dismissAll();
-    router.replace('/home');
+    router.replace(drive === '1' ? '/driver' as Href : '/home');
   };
 
   return (
@@ -99,7 +100,7 @@ export default function SignUp() {
         <T v="small" c="textSecondary">
           Already have an account?
         </T>
-        <Link href="/sign-in" replace>
+        <Link href={drive === '1' ? '/sign-in?drive=1' as Href : '/sign-in'} replace>
           <T v="smallBold" c="text" style={{ textDecorationLine: 'underline' }}>
             Log in
           </T>

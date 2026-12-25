@@ -67,6 +67,8 @@
     },
     "plugins": [
       "expo-router",
+      ["expo-camera", { "cameraPermission": "Scan order tags and photograph delivered bags.", "microphonePermission": false, "recordAudioAndroid": false }],
+      ["expo-location", { "locationWhenInUsePermission": "Share your trip position with the customer and dispatch while driving." }],
       [
         "expo-splash-screen",
         {

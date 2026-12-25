@@ -51,9 +51,10 @@ export function RouteCosts({ order, payout }: { order: Order; payout: number }) 
                 hint="Order total less tax, tips, laundry share and driver pay. Excludes refunds, processing fees and other costs." />
             </>
           )}
-          <Field label={'Pickup · ' + driver('assign_pickup')} value={pickup} keyboardType="decimal-pad" placeholder="0.00" onChangeText={setPickup} />
+          {!order.pilot?.events.some(e => e.by === 'Driver') && <><Field label={'Pickup · ' + driver('assign_pickup')} value={pickup} keyboardType="decimal-pad" placeholder="0.00" onChangeText={setPickup} />
           <Field label={'Return · ' + driver('assign_return')} value={delivery} keyboardType="decimal-pad" placeholder="0.00" onChangeText={setDelivery} />
           <Button label={current ? 'Record corrected amounts' : 'Record driver pay'} onPress={save} loading={saving} />
+          </>}
           {data.map((row, i) => {
             const at = Date.parse(row.recorded_at);
             return (

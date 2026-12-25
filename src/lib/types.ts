@@ -120,6 +120,7 @@ export interface NotificationPrefs {
 }
 
 export interface User {
+  driverAccount?: boolean;
   id: string;
   name: string;
   email: string;
@@ -265,6 +266,8 @@ export interface OrderPayment {
 export type PilotAction = 'assign_pickup' | 'collect' | 'receive' | 'approve' | 'assign_return' | 'release' | 'deliver' | 'complete';
 
 export interface PilotRecord {
+  delay?: { at: number; note: string };
+  assignedLeg?: 'pickup' | 'return';
   rules?: string;
   estimate: number;
   bags?: number;

@@ -28,6 +28,12 @@ const ok = (cond, msg) => {
     alter default privileges in schema public grant all on functions to anon, authenticated;
     alter default privileges in schema public grant all on sequences to anon, authenticated;
     -- Supabase Vault stand-in (the real one encrypts the secret column).
+    create schema storage;
+    create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
+    create table storage.objects(bucket_id text,name text);
+    alter table storage.objects enable row level security;
+    grant usage on schema storage to authenticated;
+    grant select,insert on storage.objects to authenticated;
     create schema vault;
     create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, secret text, description text, created_at timestamptz default now());
     create function vault.create_secret(new_secret text, new_name text default null, new_description text default '') returns uuid
@@ -416,6 +422,7 @@ const ok = (cond, msg) => {
   await as(ids.alice, () => db.query("select public.cancel_order($1,'Changed plans')",[lastSlot.id]));
   ok((await one('select public.same_day_available($1,$2) available',[qlid,tomorrow])).available,'cancellation restores capacity');
 
+  await require('./drivers.cjs')({ db, one, as, ids, quinn, admin, signup, orderPayload, qlid, qItem, ok, err, advance, step });
   // Controlled local pilot. Alternate dispatchers and exercise both directions of repricing.
   for (let i = 0; i < 10; i++) {
     const dispatcher = i % 2 ? quinn : admin;

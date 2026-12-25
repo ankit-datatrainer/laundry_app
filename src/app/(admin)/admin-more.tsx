@@ -48,6 +48,9 @@ export default function AdminMore() {
         </Row>
       </Card>
 
+      <Group title="Operations">
+        <ListRow icon="car-outline" title="Dispatch" subtitle="Driver applications, rates and payouts" onPress={() => router.push('/dispatch' as Href)} />
+      </Group>
       <Group title="Money">
         <ListRow
           icon="card-outline"

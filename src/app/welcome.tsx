@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import React, { useRef, useState } from 'react';
 import { NativeScrollEvent, NativeSyntheticEvent, Pressable, ScrollView, ScrollViewInstance, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
@@ -220,6 +220,7 @@ export default function Welcome() {
           <Animated.View entering={FadeInDown.duration(300)} style={{ gap: spacing.sm }}>
             <Button label="Create an account" variant="ink" onPress={() => go('/sign-up')} />
             <Button label="Log in" variant="secondary" onPress={() => go('/sign-in')} />
+            <Button label="Drive with Crisply" variant="ghost" icon="car-outline" onPress={() => router.push('/sign-up?drive=1' as Href)} />
             <Pressable onPress={() => go('/partner-signup')} accessibilityRole="button" hitSlop={8} style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
               <T v="small" c="textSecondary">
                 Run a laundry?{' '}

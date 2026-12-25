@@ -100,6 +100,17 @@ begin
     end if;
   else
     actor := case when is_admin() then 'Admin' when owner=auth.uid() then 'Laundry' end;
+    -- A driver can only confirm their assigned leg. Store receipt stays independent.
+    if route_active(o.id,auth.uid()) then
+      actor := 'Driver';
+      if p_action in ('assign_pickup','assign_return') then
+        select details into p_data from couriers where id=auth.uid();
+      elsif p_action not in ('collect','release','deliver') then raise exception 'Driver handoff required.'; end if;
+      if p_action='deliver' and not exists(select 1 from trips where order_id=o.id and leg='return' and proof is not null)
+        then raise exception 'Take a delivery photo first.'; end if;
+    elsif p_action in ('collect','release','deliver') and exists(select 1 from trips where order_id=o.id and state='active') then
+      raise exception 'The assigned driver must confirm this handoff.';
+    end if;
     if actor is null then raise exception 'Order unavailable.'; end if;
     step := case o.status
       when 'confirmed' then 'assign_pickup'
@@ -109,6 +120,8 @@ begin
       when 'out_for_delivery' then 'deliver' end;
     if step is null or step is distinct from p_action then raise exception 'Refresh the order before continuing.'; end if;
     if step in ('assign_pickup','assign_return') then
+      if actor='Driver' and not exists(select 1 from trips where order_id=o.id and state='active' and courier=auth.uid()
+        and leg=case when step='assign_pickup' then 'pickup' else 'return' end) then raise exception 'Trip unavailable.'; end if;
       d := jsonb_build_object('name',trim(p_data->>'name'),'vehicle',trim(p_data->>'vehicle'),
         'phone',regexp_replace(p_data->>'phone','[^0-9]','','g'),'plate',upper(trim(p_data->>'plate')),'rating',0);
       if not coalesce(length(d->>'name') between 2 and 60 and length(d->>'vehicle') between 2 and 60
@@ -123,7 +136,7 @@ begin
         perform notify(o.customer_id,'order','Return driver assigned',(d->>'name')||' will collect order '||o.number||'.',o.id);
       end if;
     else
-      if upper(trim(p_data->>'code')) is distinct from o.number then raise exception 'Check the order code on the bag.'; end if;
+      if upper(trim(p_data->>'code')) is distinct from o.number and p_data->>'code' is distinct from ('crisply/'||o.id) then raise exception 'Check the order code on the bag.'; end if;
       bags := (p_data->>'bags')::int;
       if bags is null or bags not between 1 and 99 or (o.pilot ? 'bags' and bags<>(o.pilot->>'bags')::int)
         then raise exception 'Check the bag count against the pickup record.'; end if;
@@ -134,7 +147,7 @@ begin
           target := 'picked_up';
         when 'receive' then
           if owner is distinct from auth.uid() then raise exception 'The laundry must confirm receipt.'; end if;
-          update orders set pilot=pilot || jsonb_build_object('receivedAt',now_ms()) where id=o.id;
+          update orders set pilot=(pilot-'assignedLeg'-'delay') || jsonb_build_object('receivedAt',now_ms()) where id=o.id;
           perform notify(o.customer_id,'order','Received at the laundry',o.laundry_name||' received order '||o.number||'.',o.id);
         when 'release' then target := 'out_for_delivery';
         when 'deliver' then
