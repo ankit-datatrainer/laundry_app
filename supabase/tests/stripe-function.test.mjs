@@ -329,7 +329,13 @@ const place = (lines, extra = {}) =>
     laundryId: lid, lines, speed: 'standard', pickup: { date: day(1), window: '09:00-11:00' }, delivery: { date: day(3), window: '17:00-19:00' },
     addressId: 'a_alice', paymentMode: 'stripe', tipCents: 0, useCredit: false, ...extra,
   }])).o);
-const status = (o, s) => as(users.quinn.id, () => db.query(`select public.set_order_status($1, $2)`, [o.id, s]));
+const { advance, step } = (await import('./pilot.cjs')).default(db, as);
+const status = (o,s) => advance(users.quinn.id,o,s);
+const approve = async (o,quote) => {
+  ok((await call(users.quinn, { action: 'settle', orderId: o.id })).body.waiting === true, 'higher price cannot be captured before approval');
+  await step(users.alice.id,o,'approve',{total:quote.pilot.proposal.pricing.totalCents});
+  return order(o.id);
+};
 const weigh = (o, lb) => as(users.quinn.id, async () => (await one(`select public.set_order_weight($1, $2) o`, [o.id, lb])).o);
 
 const o1 = await place([{ itemId: await svc('lb'), qty: 15 }]);
@@ -355,7 +361,7 @@ ok((await one(`select last_webhook_at from public.payment_settings`)).last_webho
 // Settling before the price is final changes nothing.
 ok((await call(users.alice, { action: 'settle', orderId: o1.id })).body.waiting === true, 'no capture before the laundry has weighed the order');
 for (const s of ['confirmed', 'driver_to_pickup', 'picked_up']) await status(o1, s);
-const w1 = await weigh(o1, 18.4);
+const w1 = await approve(o1, await weigh(o1, 18.4));
 const settled1 = await call(users.quinn, { action: 'settle', orderId: o1.id });
 r1 = await order(o1.id);
 const topUp = Object.values(stripe.intents).find((p) => p.metadata?.kind === 'balance' && p.metadata.order_id === o1.id);
@@ -389,6 +395,7 @@ ok(stripe.intents[pi3.id].status === 'succeeded' && (await order(o3.id)).payment
 
 // Tip added after delivery is charged with the saved method.
 for (const s of ['driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered']) await status(o3, s);
+await step(users.alice.id,o3,'complete');
 await as(users.alice.id, () => db.query(`select public.rate_order($1, 5, 'Great', array[]::text[], 500)`, [o3.id]));
 await call(users.alice, { action: 'settle', orderId: o3.id });
 ok((await order(o3.id)).amount_paid_cents === o3.pricing.totalCents + 500, 'a tip added after delivery is charged');
@@ -418,7 +425,7 @@ const co5 = await call(users.alice, { action: 'checkout', orderId: o5.id });
 completeSession(co5.body.sessionId);
 await call(users.alice, { action: 'sync', orderId: o5.id });
 for (const s of ['confirmed', 'driver_to_pickup', 'picked_up']) await status(o5, s);
-const w5 = await weigh(o5, 20);
+const w5 = await approve(o5, await weigh(o5, 20));
 stripe.declineOffSession = true;
 await call(users.quinn, { action: 'settle', orderId: o5.id });
 const r5 = await order(o5.id);

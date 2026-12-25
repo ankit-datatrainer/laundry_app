@@ -26,10 +26,10 @@ export default function Rate() {
   const [tip, setTip] = useState(0);
   const [error, setError] = useState('');
 
-  if (!order || order.status !== 'delivered' || order.rated)
+  if (!order || order.status !== 'delivered' || (order.pilot && !order.pilot.completedAt) || order.rated)
     return (
       <Screen header={<Header title="Rate your order" close />}>
-        <EmptyState icon="star-outline" title={order?.rated ? 'Thanks, you already rated this order' : 'This order cannot be rated yet'} body="You can rate an order once it has been delivered." action="Back" onAction={() => goBack('/orders')} />
+        <EmptyState icon="star-outline" title={order?.rated ? 'Thanks, you already rated this order' : 'This order cannot be rated yet'} body="Open the delivered order and confirm receipt before rating it." action="Back" onAction={() => goBack('/orders')} />
       </Screen>
     );
 

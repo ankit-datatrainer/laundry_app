@@ -4,12 +4,15 @@ import { Linking, Pressable, View } from 'react-native';
 
 import { AdminState, KV } from '@/components/admin-ui';
 import { carePrefsSummary } from '@/components/CarePrefsEditor';
+import { RouteCosts } from '@/components/RouteCosts';
+import { PilotPanel } from '@/components/PilotPanel';
 import { StatusBadge, Timeline } from '@/components/domain';
 import { Sheet, confirm, toast } from '@/components/overlays';
 import { Badge, Button, Card, Chip, Divider, EmptyState, Field, Gap, Header, Icon, IconName, Notice, PriceRow, Row, Screen, SectionTitle, T, Tap } from '@/components/ui';
 import { admin, runAdmin, useAdminQuery } from '@/lib/admin';
 import { friendlyError } from '@/lib/cloud';
-import { PAYMENT_META, STATUS_META, addressFull, fullDate, clock, isActive, money, qtyLabel, shortDate, slotLabel, timeAgo } from '@/lib/format';
+import { PAYMENT_META, STATUS_META, pilotLabel, addressFull, fullDate, clock, isActive, money, qtyLabel, shortDate, slotLabel, timeAgo } from '@/lib/format';
+import { partnerPayout } from '@/lib/pricing';
 import { adminStripe, needsSettlement, stripeDashboardUrl } from '@/lib/payments';
 import type { Order, OrderPayment, PaymentMode } from '@/lib/types';
 import { spacing } from '@/theme';
@@ -150,7 +153,8 @@ export default function AdminOrder() {
     );
 
   const p = order.pricing;
-  const platform = p.serviceFeeCents + Math.round((p.subtotalCents + p.expressFeeCents) * 0.15);
+  const payout = order.pilot?.partnerCents ?? partnerPayout(p);
+  const platform = p.serviceFeeCents + p.subtotalCents + p.expressFeeCents - payout;
   const issueOpen = !!order.issue && !order.issue.resolved;
   const creditCents = custom ? Math.round(Number(custom) * 100) : credit;
 
@@ -292,9 +296,9 @@ export default function AdminOrder() {
   };
 
   return (
-    <Screen header={<Header title={`Order ${order.number}`} subtitle={`${fullDate(order.createdAt)} at ${clock(order.createdAt)}`} />}>
+    <Screen keyboard header={<Header title={`Order ${order.number}`} subtitle={`${fullDate(order.createdAt)} at ${clock(order.createdAt)}`} />}>
       <Row gap={spacing.sm} style={{ flexWrap: 'wrap' }}>
-        <StatusBadge status={order.status} />
+        <StatusBadge order={order} status={order.status} />
         {order.speed === 'express' && <Badge label="Express" tone="warning" icon="flash" />}
         {order.simulated && <Badge label="Demo laundry" />}
         {issueOpen && <Badge label="Open issue" tone="danger" icon="alert-circle" />}
@@ -305,10 +309,11 @@ export default function AdminOrder() {
         {money(p.totalCents)}
       </T>
       <T c="textSecondary">
-        {STATUS_META[order.status].label} · updated {timeAgo(order.timeline[order.timeline.length - 1]?.at ?? order.createdAt)}
+        {pilotLabel(order) ?? STATUS_META[order.status].label} · updated {timeAgo(order.timeline[order.timeline.length - 1]?.at ?? order.createdAt)}
         {order.cancelReason ? ` · ${order.cancelReason}` : ''}
       </T>
 
+      <PilotPanel order={order} role="admin" refresh={refresh} />
       {order.issue && (
         <View style={{ marginTop: spacing.lg }}>
           <Notice
@@ -345,7 +350,7 @@ export default function AdminOrder() {
           <KV label="Laundry" value={order.laundryName} />
         </Tap>
         <Divider />
-        <KV label="Driver" value={`${order.driver.name} · ${order.driver.vehicle}`} />
+        <KV label="Driver" value={[order.driver.name, order.driver.vehicle, order.driver.phone].filter(Boolean).join(' · ')} />
         {order.customerId ? (
           <>
             <Divider />
@@ -405,9 +410,10 @@ export default function AdminOrder() {
         <Divider style={{ marginVertical: spacing.sm }} />
         <PriceRow label="Customer total" value={money(p.totalCents)} bold />
         <PriceRow label="Platform revenue" value={money(platform)} hint="Service fee + 15% commission" tone="success" />
-        <PriceRow label="Laundry payout" value={money(Math.round((p.subtotalCents + p.expressFeeCents) * 0.85))} />
+        <PriceRow label="Laundry payout" value={money(payout)} />
       </Card>
 
+      {!!order.pilot?.completedAt && <RouteCosts key={order.id} order={order} payout={payout} />}
       <SectionTitle title="Payment" />
       <Card style={{ gap: spacing.md }}>
         <Row gap={spacing.md}>

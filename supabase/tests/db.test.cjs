@@ -154,11 +154,26 @@ const ok = (cond, msg) => {
   ok((await as(ids.pat, async () => (await db.query(`select id from public.orders`)).rows.map((r) => r.id))).join() === o2.id, "partner sees only their laundry's orders");
   ok((await as(ids.alice, () => err(() => db.query(`select public.set_order_status($1, 'confirmed')`, [o2.id])))) !== null, 'customer cannot move an order forward');
   ok((await as(ids.pat, () => err(() => db.query(`select public.set_order_status($1, 'delivered')`, [o2.id])))) !== null, 'partner cannot skip stages');
-  for (const s of ['confirmed', 'driver_to_pickup', 'picked_up']) await as(ids.pat, () => db.query(`select public.set_order_status($1, $2)`, [o2.id, s]));
+  const { step, advance } = require('./pilot.cjs')(db, as);
+  await advance(ids.pat,o2,'confirmed');
+  ok(o2.driver.name === 'Unassigned' && await err(() => step(ids.alice,o2,'assign_pickup')), 'real orders start unassigned and customers cannot dispatch');
+  ok(await err(() => as(ids.pat, () => db.query("select public.set_order_status($1,'driver_to_pickup')",[o2.id]))), 'legacy status calls cannot bypass dispatch');
+  await advance(ids.pat,o2,'driver_to_pickup');
+  ok(await err(() => step(ids.pat,o2,'collect',{code:'WRONG',bags:2})), 'wrong bag code blocked');
+  await step(ids.pat,o2,'collect',{code:o2.number,bags:2});
+  ok(await err(() => step(ids.pat,o2,'receive',{code:o2.number,bags:1})), 'mismatched count blocked');
+  ok(await err(() => as(ids.pat, () => db.query("select public.set_order_weight($1,12)",[o2.id]))), 'cannot weigh before receipt');
+  await step(ids.pat,o2,'receive',{code:o2.number,bags:2});
   ok(((await as(ids.pat, () => err(() => db.query(`select public.set_order_status($1, 'processing')`, [o2.id])))) || '').includes('Weigh'), 'partner must weigh before cleaning');
   const weighed = await as(ids.pat, async () => (await one(`select public.set_order_weight($1, 18.5) o`, [o2.id])).o);
   ok(weighed.pricing.subtotalCents === Math.round(18.5 * 210) && Number(weighed.actual_weight_lb) === 18.5, `weigh-in re-prices the order (${weighed.pricing.subtotalCents})`);
-  for (const s of ['processing', 'ready', 'out_for_delivery', 'delivered']) await as(ids.pat, () => db.query(`select public.set_order_status($1, $2)`, [o2.id, s]));
+  for (const s of ['processing', 'ready', 'out_for_delivery', 'delivered']) await advance(ids.pat,o2,s);
+  ok(await err(() => step(ids.pat,o2,'complete')), 'only customer can confirm receipt');
+  ok(await err(() => as(ids.alice, () => db.query("select public.rate_order($1,5,'Great',array[]::text[],0)",[o2.id]))), 'cannot rate before receipt');
+  await step(ids.alice,o2,'complete');
+  const done = await one('select pilot,driver from public.orders where id=$1',[o2.id]);
+  ok(done.pilot.completedAt && done.pilot.events.length===7 && done.driver.name==='Jamie Smith','two drivers, four verified handoffs and receipt recorded');
+  ok(await err(() => step(ids.alice,o2,'complete')), 'receipt cannot be duplicated');
   ok((await one(`select status from public.orders where id=$1`, [o2.id])).status === 'delivered', 'partner delivered the order');
   ok((await one(`select orders_completed from public.laundries where id=$1`, [lid])).orders_completed === 1, 'completed order counted for the laundry');
   ok((await as(ids.pat, async () => (await db.query(`select * from public.notifications where kind='partner'`)).rows.length)) >= 1, 'partner notified of new order');
@@ -219,6 +234,12 @@ const ok = (cond, msg) => {
   ok((await one(`select role from public.profiles where id=$1`, [admin])).role === 'admin', 'account listed in app_admins becomes admin at sign-up');
   ok((await one(`select role from public.profiles where id=$1`, [faker])).role === 'customer', 'sending role "admin" at sign-up does not make anyone an admin');
   ok(((await as(ids.alice, () => err(() => db.query(`select public.admin_stats()`)))) || '').includes('Only Crisply admins'), 'customers cannot open admin stats');
+  const costs = (uid) => as(uid, () => db.query('insert into public.route_costs(order_id,pickup_cents,return_cents) values ($1,400,500)',[o2.id]));
+  ok(done.pilot.partnerCents===Math.round(weighed.pricing.subtotalCents*0.85), 'partner share recorded at completion');
+  ok(await err(() => costs(ids.alice)), 'customers cannot record driver pay');
+  await costs(admin);
+  ok(!(await as(ids.alice, () => one('select * from public.route_costs'))), 'driver pay is private');
+  ok((await as(admin, () => one('select pickup_cents + return_cents as cost from public.route_costs'))).cost===900,'admin sees both route costs');
   const stats = await as(admin, async () => (await one(`select public.admin_stats() s`)).s);
   ok(stats.ordersTotal >= 5 && stats.daily.length === 14 && stats.gmvCents > 0 && stats.revenueCents > 0, `admin stats: ${stats.ordersTotal} orders, GMV ${stats.gmvCents}, revenue ${stats.revenueCents}`);
   const allOrders = (await one(`select count(*)::int n from public.orders`)).n;
@@ -321,9 +342,14 @@ const ok = (cond, msg) => {
   ok((await as(ids.alice, async () => (await db.query(`select id from public.payments where order_id=$1`, [s1.id])).rows.length)) === 1, 'customers can see their own payments');
   ok((await as(ids.eve, async () => (await db.query(`select id from public.payments where order_id=$1`, [s1.id])).rows.length)) === 0, "customers cannot see other people's payments");
 
-  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [s1.id, st]));
-  const w1 = await as(quinn, async () => (await one(`select public.set_order_weight($1, 18) o`, [s1.id])).o);
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await advance(quinn,s1,st,admin);
+  const quote = await as(quinn, async () => (await one(`select public.set_order_weight($1, 18) o`, [s1.id])).o);
   const after = await one(`select payment_status, amount_held_cents from public.orders where id=$1`, [s1.id]);
+  const total = quote.pilot.proposal.pricing.totalCents;
+  ok(quote.estimated && quote.pricing.totalCents===total1 && await err(() => step(quinn,s1,'approve',{total})), 'higher quote waits for the customer');
+  ok(await err(() => step(ids.alice,s1,'approve',{total:total-1})), 'stale quote cannot be approved');
+  await step(ids.alice,s1,'approve',{total});
+  const w1 = await one('select * from public.orders where id=$1',[s1.id]);
   ok(w1.pricing.totalCents > total1 && after.payment_status === 'authorized', `weigh-in raises the price (${total1} -> ${w1.pricing.totalCents}) while the hold waits to be captured`);
   // The payment function captures the hold and charges the difference with the saved card.
   await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ paymentIntentId: 'pi_1', status: 'succeeded', capturableCents: 0, capturedCents: total1 }]));
@@ -337,7 +363,7 @@ const ok = (cond, msg) => {
   // Lower final price: the app refunds the difference itself (auto refund), which keeps the order "paid".
   const s2 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qLb, qty: 20 }], { useCredit: false, tipCents: 0 }), paymentId: null, paymentMode: 'stripe' }])).o);
   await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ orderId: s2.id, paymentIntentId: 'pi_3', status: 'requires_capture', amountCents: s2.pricing.totalCents, capturableCents: s2.pricing.totalCents }]));
-  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [s2.id, st]));
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await advance(quinn,s2,st,admin);
   const w2 = await as(quinn, async () => (await one(`select public.set_order_weight($1, 16) o`, [s2.id])).o);
   await asService(() => db.query(`select public.stripe_record_payment($1)`, [{ paymentIntentId: 'pi_3', status: 'succeeded', capturableCents: 0, capturedCents: w2.pricing.totalCents }]));
   ok((await one(`select payment_status, amount_held_cents from public.orders where id=$1`, [s2.id])).payment_status === 'paid', `lighter load: only the final ${w2.pricing.totalCents} cents is captured and the rest released`);
@@ -359,7 +385,7 @@ const ok = (cond, msg) => {
   ok((cashErr || '').includes('Cash is available for orders up to'), 'cash orders above the $250 limit are refused');
   const c1 = await as(ids.alice, async () => (await one(`select public.place_order($1) o`, [{ ...orderPayload(qlid, [{ itemId: qItem, qty: 3 }], { tipCents: 0 }), paymentId: null, paymentMode: 'cash' }])).o);
   ok(c1.status === 'placed' && c1.payment_status === 'cash_due' && c1.payment_label === 'Cash on delivery', 'cash orders go straight to the laundry');
-  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered']) await as(quinn, () => db.query(`select public.set_order_status($1, $2)`, [c1.id, st]));
+  for (const st of ['confirmed', 'driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered']) await advance(quinn,c1,st,admin);
   const cash = await one(`select payment_status, amount_paid_cents, pricing from public.orders where id=$1`, [c1.id]);
   ok(cash.payment_status === 'cash_collected' && cash.amount_paid_cents === cash.pricing.totalCents, 'delivering a cash order records the cash collected');
   await as(admin, () => db.query(`select public.admin_mark_cash($1, false)`, [c1.id]));
@@ -375,6 +401,38 @@ const ok = (cond, msg) => {
   await asService(() => db.query(`select public.stripe_clear_connection()`));
   const cleared = await one(`select public.payment_config() c`);
   ok(cleared.c.stripe === false && cleared.c.demo === true && (await asService(async () => (await one(`select public.stripe_server_config() c`)).c)).secretKey === null, 'disconnecting Stripe deletes the keys and keeps a way to pay');
+
+  const sameDay = () => as(ids.alice, async () => (await one('select public.place_order($1) o',
+    [orderPayload(qlid, [{ itemId: qItem, qty: 3 }], { delivery: { date: tomorrow, window: '17:00-19:00' } })])).o);
+  await as(quinn, () => db.query("update public.laundries set turnaround_hrs=6,service_zips='{38103}',service_rules='No leather' where id=$1",[qlid]));
+  ok((await err(sameDay))?.includes('ZIP'), 'orders outside partner ZIP codes are refused');
+  await as(quinn, () => db.query("update public.laundries set service_zips='{11215}' where id=$1",[qlid]));
+  ok((await err(sameDay))?.includes('Same-day'), 'same-day returns require explicit capacity');
+  await as(quinn, () => db.query("update public.laundries set same_day_limit=1,cutoff_hour=9 where id=$1",[qlid]));
+  ok((await err(sameDay))?.includes('Same-day'), 'pickup ending after cutoff cannot return same day');
+  await as(quinn, () => db.query("update public.laundries set cutoff_hour=11 where id=$1",[qlid]));
+  const lastSlot = await sameDay();
+  ok(lastSlot.pilot.rules==='No leather' && (await err(sameDay))?.includes('Same-day'), 'rules saved and last same-day slot cannot be booked twice');
+  await as(ids.alice, () => db.query("select public.cancel_order($1,'Changed plans')",[lastSlot.id]));
+  ok((await one('select public.same_day_available($1,$2) available',[qlid,tomorrow])).available,'cancellation restores capacity');
+
+  // Controlled local pilot. Alternate dispatchers and exercise both directions of repricing.
+  for (let i = 0; i < 10; i++) {
+    const dispatcher = i % 2 ? quinn : admin;
+    const sample = await as(ids.alice, async () => (await one('select public.place_order($1) o',
+      [orderPayload(qlid, [{ itemId: qLb, qty: 15 }], { useCredit: false })])).o);
+    for (const st of ['confirmed', 'driver_to_pickup', 'picked_up']) await advance(quinn, sample, st, dispatcher);
+    const result = await as(quinn, async () => (await one('select public.set_order_weight($1,$2) o', [sample.id, 11+i])).o);
+    if (result.pilot.proposal) {
+      ok(await err(() => advance(quinn, sample, 'processing')), 'cleaning blocked until approval');
+      await step(ids.alice, sample, 'approve', { total: result.pilot.proposal.pricing.totalCents });
+    }
+    for (const st of ['processing', 'ready', 'out_for_delivery', 'delivered']) await advance(quinn, sample, st, dispatcher);
+    await step(ids.alice, sample, 'complete');
+    const final = await one('select pilot,actual_weight_lb,estimated from public.orders where id=$1', [sample.id]);
+    ok(!final.estimated && +final.actual_weight_lb===11+i && final.pilot.completedAt && final.pilot.events.length===(i>4 ? 8 : 7),
+      `controlled pilot order ${i+1} completed with ${11+i} lb and all custody records`);
+  }
 
   console.log(failures ? `\n${failures} FAILED` : '\nALL CHECKS PASSED');
   process.exit(failures ? 1 : 0);

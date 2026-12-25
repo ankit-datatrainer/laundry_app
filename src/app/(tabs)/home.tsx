@@ -12,7 +12,7 @@ import { LaundryCard } from '@/components/domain';
 import { ProgressRing } from '@/components/Illustrations';
 import { Sheet, toast } from '@/components/overlays';
 import { Avatar, Button, Card, Chip, Gap, Icon, IconButton, IconName, OptionCard, Row, SectionTitle, T, Tap } from '@/components/ui';
-import { CATEGORY_META, CATEGORY_ORDER, STATUS_FLOW, STATUS_META, addressLine, greeting, isActive, money, slotLabel } from '@/lib/format';
+import { CATEGORY_META, CATEGORY_ORDER, STATUS_FLOW, STATUS_META, addressLine, greeting, customerPending, pilotLabel, money, slotLabel } from '@/lib/format';
 import type { Laundry, OrderStatus } from '@/lib/types';
 import { useApp, useCurrentUser, useUnreadCount } from '@/store';
 import { fonts, radius, spacing, useTheme } from '@/theme';
@@ -62,8 +62,8 @@ export default function Home() {
   const [addrOpen, setAddrOpen] = useState(false);
 
   const myOrders = useMemo(() => orders.filter((o) => o.customerId === user?.id), [orders, user?.id]);
-  const active = myOrders.find((o) => isActive(o.status));
-  const activeCount = myOrders.filter((o) => isActive(o.status)).length;
+  const active = myOrders.find(customerPending);
+  const activeCount = myOrders.filter(customerPending).length;
   const again = useMemo(() => {
     const ids = [...new Set(myOrders.filter((o) => o.status === 'delivered').map((o) => o.laundryId))];
     return ids.map((id) => laundries.find((l) => l.id === id)).filter(Boolean) as Laundry[];
@@ -144,22 +144,22 @@ export default function Home() {
             <Tap
               onPress={() => router.push({ pathname: '/order/[id]', params: { id: active.id } })}
               scaleTo={0.985}
-              accessibilityLabel={`Track order ${active.number}: ${STATUS_META[active.status].label}`}
+              accessibilityLabel={`Track order ${active.number}: ${pilotLabel(active) ?? STATUS_META[active.status].label}`}
               style={{ borderRadius: radius.xl, backgroundColor: colors.primarySoft, padding: spacing.lg, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
               <View style={{ flex: 1, gap: 4 }}>
                 <T v="caption" c="onPrimarySoft" numberOfLines={1}>
                   {active.laundryName} · {active.number}
                 </T>
                 <T v="h3" c="onPrimarySoft">
-                  {activeCount > 1 ? `You have ${activeCount} orders in progress` : STATUS_META[active.status].label}
+                  {activeCount > 1 ? `You have ${activeCount} orders in progress` : pilotLabel(active) ?? STATUS_META[active.status].label}
                 </T>
                 <Row gap={6}>
                   <T v="small" c="onPrimarySoft" numberOfLines={1} style={{ flexShrink: 0 }}>
-                    {['ready', 'out_for_delivery'].includes(active.status) ? 'Delivery' : 'Pickup'}
+                    {['picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered'].includes(active.status) ? 'Delivery' : 'Pickup'}
                   </T>
                   <View style={{ width: 1, height: 12, backgroundColor: colors.onPrimarySoft, opacity: 0.4 }} />
                   <T v="small" c="onPrimarySoft" numberOfLines={1} style={{ fontFamily: fonts.displayItalic, flexShrink: 1 }}>
-                    {slotLabel(['ready', 'out_for_delivery'].includes(active.status) ? active.delivery : active.pickup)}
+                    {slotLabel(['picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered'].includes(active.status) ? active.delivery : active.pickup)}
                   </T>
                 </Row>
               </View>

@@ -40,6 +40,10 @@ export interface Laundry {
   rating: number;
   reviewCount: number;
   priceLevel: 1 | 2 | 3;
+  serviceZips?: string[];
+  serviceRules?: string;
+  sameDayLimit?: number;
+  cutoffHour?: number;
   turnaroundHrs: number;
   expressAvailable: boolean;
   expressFeeCents: number;
@@ -258,7 +262,22 @@ export interface OrderPayment {
   createdAt: number;
 }
 
+export type PilotAction = 'assign_pickup' | 'collect' | 'receive' | 'approve' | 'assign_return' | 'release' | 'deliver' | 'complete';
+
+export interface PilotRecord {
+  rules?: string;
+  estimate: number;
+  bags?: number;
+  receivedAt?: number;
+  returnAssigned?: boolean;
+  completedAt?: number;
+  partnerCents?: number;
+  proposal?: { weight: number; pricing: Pricing; lines: OrderLine[] };
+  events: { action: PilotAction; at: number; by: string; driver?: string; plate?: string; bags?: number; total?: number }[];
+}
+
 export interface Order {
+  pilot?: PilotRecord;
   id: string;
   number: string;
   customerId: string;

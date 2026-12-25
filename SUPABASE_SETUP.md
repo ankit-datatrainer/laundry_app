@@ -5,7 +5,27 @@ The app works in two modes:
 - **Offline demo mode** (default, `.env` empty): everything is stored on the device, with demo accounts.
 - **Cloud mode** (`.env` filled in): real accounts, a shared database and live order updates between customers and laundries.
 
-Setting up cloud mode takes about 5 minutes.
+## Partner pilot upgrade
+
+For an existing database with schema, admin and payments installed, apply [pilot.sql](supabase/pilot.sql) in the Supabase SQL editor **before releasing the new clients**. A fresh [setup.sql](supabase/setup.sql) already includes it. Reapply pilot.sql last if reinstalling the individual scripts. The base schema alone reinstalls older order functions. Coordinate the partner and customer app update so both can complete the new steps.
+
+The new workflow applies to new orders placed with a partner-owned laundry in cloud mode. Existing orders and simulated laundries keep their prior dispatch and payment paths. Use a staging project and Stripe test mode for rehearsal. Do not take live payments for simulated laundries.
+
+### Rehearsal with separate customer, partner and admin accounts
+
+1. In the partner store profile, enter the agreed service rules and ZIP codes. Blank ZIP coverage accepts every ZIP. Set opening hours and turnaround. The same-day limit starts at zero. If enabled, the cutoff applies to the **end** of the pickup window in store-local hours. Pending payment holds reserve capacity until cancellation or expiry.
+2. Book a weight-based order from a customer account. Check a ZIP outside the service area and a pickup after the cutoff. Confirm a valid booking. Print or write the order number on each bag.
+3. Accept from the partner dashboard. In Admin → Orders → Needs a driver, confirm availability directly with a driver and enter their details. Partner staff can dispatch too. Assignment does not send an offer to a driver device.
+4. Record the collection code and bag count. Partner staff must verify both again at receipt before weighing. Test an incorrect count. Stop and contact support if any bag is missing.
+5. Save the actual weight. If the total increases, open the customer notification and review the new total. Until approval the estimate stays in place and cleaning is blocked. A disputed price can be reported from the order. Coordinate a resolution with support before continuing.
+6. Start cleaning and mark ready. Assign the return driver. Check the order code and count again when releasing and delivering the bags. For cash orders, confirm collection of the exact amount.
+7. Confirm receipt from the customer account, then review. Check the earnings estimate and record both driver amounts in Admin → Order → Driver pay. The latest amounts are used for contribution, with corrections retained. This does not send payouts. The existing 15% commission applies to laundry and express charges. Verify the rate before launch.
+
+### Scope and verification
+
+Each handoff records a time and role. Order codes identify the order and are visible to staff. Physical tag checks and driver availability are manual. There is no driver login, GPS tracking, photo capture, QR scanner or automatic transfer in this workflow. The pilot uses in-app notifications.
+
+Run `npm test` for local database and simulated payment checks, including ten synthetic pilot orders. Run `npx tsc --noEmit` and `npx expo lint --no-cache` for the client. These checks do not exercise a live provider or physical devices.
 
 ---
 

@@ -4,7 +4,7 @@ import { View } from 'react-native';
 
 import { OrderCard } from '@/components/domain';
 import { EmptyState, Gap, Screen, Segmented, T } from '@/components/ui';
-import { isActive } from '@/lib/format';
+import { customerPending } from '@/lib/format';
 import { useApp } from '@/store';
 import { spacing } from '@/theme';
 
@@ -13,8 +13,8 @@ export default function Orders() {
   const laundries = useApp((s) => s.laundries);
   const userId = useApp((s) => s.currentUserId);
   const mine = useMemo(() => orders.filter((o) => o.customerId === userId).sort((a, b) => b.createdAt - a.createdAt), [orders, userId]);
-  const active = mine.filter((o) => isActive(o.status));
-  const past = mine.filter((o) => !isActive(o.status));
+  const active = mine.filter(customerPending);
+  const past = mine.filter((o) => !customerPending(o));
   const [tab, setTab] = useState<'active' | 'past'>(active.length ? 'active' : 'past');
   const list = tab === 'active' ? active : past;
 

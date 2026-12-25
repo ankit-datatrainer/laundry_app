@@ -774,7 +774,7 @@ declare
 begin
   select * into v_order from orders where id = p_order_id for update;
   if v_order.id is null or not owns_laundry(v_order.laundry_id) then raise exception 'Order not found.'; end if;
-  if not (p_status = v_next->>v_order.status or (p_status = 'declined' and v_order.status = 'placed')) then
+  if not coalesce(p_status = v_next->>v_order.status or (p_status = 'declined' and v_order.status = 'placed'),false) then
     raise exception 'This order cannot move from % to %.', v_order.status, p_status;
   end if;
   if p_status = 'processing' and v_order.estimated then raise exception 'Weigh the load and save the weight first.'; end if;

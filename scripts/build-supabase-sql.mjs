@@ -1,5 +1,5 @@
 // Builds supabase/seed.sql (demo laundries, services, reviews, promos, tax rates) from the
-// app's own seed data, then writes supabase/setup.sql = schema.sql + seed.sql.
+// app's own seed data, then writes supabase/setup.sql with schema, admin, payments, pilot and seed SQL.
 // Run: node scripts/build-supabase-sql.mjs
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -90,10 +90,11 @@ const seedSql = out.join('\n');
 writeFileSync(join(root, 'supabase', 'seed.sql'), seedSql);
 const schema = readFileSync(join(root, 'supabase', 'schema.sql'), 'utf8');
 const admin = readFileSync(join(root, 'supabase', 'admin.sql'), 'utf8');
+const pilot = readFileSync(join(root, 'supabase', 'pilot.sql'), 'utf8');
 const payments = readFileSync(join(root, 'supabase', 'payments.sql'), 'utf8');
 writeFileSync(
   join(root, 'supabase', 'setup.sql'),
-  `-- Crisply: complete database setup (schema + super admin + payments + demo data).\n-- Paste this whole file into Supabase > SQL Editor > New query, then press Run.\n\n${schema}\n\n${admin}\n\n${payments}\n\n${seedSql}\n-- Demo laundries count as verified.\nupdate public.laundries set verified = true where owner_id is null;\n`,
+  `-- Crisply: complete database setup (schema + super admin + payments + pilot + demo data).\n-- Paste this whole file into Supabase > SQL Editor > New query, then press Run.\n\n${schema}\n\n${admin}\n\n${payments}\n\n${pilot}\n\n${seedSql}\n-- Demo laundries count as verified.\nupdate public.laundries set verified = true where owner_id is null;\n`,
 );
 console.log(`seed.sql: ${laundries.length} laundries, ${laundries.reduce((n, l) => n + l.services.length, 0)} services, ${reviews.length} reviews`);
 console.log('setup.sql written');

@@ -41,7 +41,7 @@ function pointAt(t: number): [number, number] {
 /** Progress (0..1) of the driver along the current leg, plus a friendly ETA in minutes. */
 export function useDriverProgress(order: Order) {
   const [now, setNow] = useState(() => Date.now());
-  const moving = order.status === 'driver_to_pickup' || order.status === 'picked_up' || order.status === 'out_for_delivery';
+  const moving = !order.pilot && (order.status === 'driver_to_pickup' || order.status === 'picked_up' || order.status === 'out_for_delivery');
   useEffect(() => {
     if (!moving) return;
     const t = setInterval(() => setNow(Date.now()), 500);

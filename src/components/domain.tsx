@@ -5,7 +5,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { STATUS_FLOW, STATUS_META, clock, isActive, money, moneyShort, qtyLabel, shortDate, slotLabel, turnaroundLabel } from '@/lib/format';
+import { STATUS_FLOW, STATUS_META, pilotLabel, clock, isActive, money, moneyShort, qtyLabel, shortDate, slotLabel, turnaroundLabel } from '@/lib/format';
 import type { Laundry, Order, OrderStatus } from '@/lib/types';
 import { useApp, useCurrentUser } from '@/store';
 import { fonts, radius, shadow, spacing, useTheme } from '@/theme';
@@ -201,7 +201,9 @@ export function LaundryRow({ laundry }: { laundry: Laundry }) {
 
 /* ------------------------------ Orders ------------------------------ */
 
-export function StatusBadge({ status, partner }: { status: OrderStatus; partner?: boolean }) {
+export function StatusBadge({ status, partner, order }: { status: OrderStatus; partner?: boolean; order?: Order }) {
+  const label = order && pilotLabel(order);
+  if (label) return <Badge label={label} tone={order?.pilot?.completedAt ? 'success' : status === 'delivered' || order?.pilot?.proposal ? 'warning' : 'info'} />;
   const m = STATUS_META[status];
   return <Badge label={partner ? m.partner : m.label} tone={m.tone} icon={m.icon as IconName} />;
 }
@@ -230,7 +232,7 @@ export function OrderCard({ order, laundry, partner }: { order: Order; laundry?:
   return (
     <Card
       onPress={() => router.push(partner ? { pathname: '/job/[id]', params: { id: order.id } } : { pathname: '/order/[id]', params: { id: order.id } })}
-      accessibilityLabel={`Order ${order.number}, ${partner ? order.customerName : order.laundryName}, ${STATUS_META[order.status].label}`}
+      accessibilityLabel={`Order ${order.number}, ${partner ? order.customerName : order.laundryName}, ${pilotLabel(order) ?? STATUS_META[order.status].label}`}
       style={{ gap: spacing.md }}>
       <Row gap={spacing.md}>
         {!partner && laundry && <Monogram cover={laundry.cover} size={46} />}
@@ -252,13 +254,13 @@ export function OrderCard({ order, laundry, partner }: { order: Order; laundry?:
         {orderSummary(order)}
       </T>
       {active && !partner && <ProgressDots status={order.status} />}
-      <Row between>
-        <StatusBadge status={order.status} partner={partner} />
+      <Row between style={{ flexWrap: 'wrap', gap: spacing.xs }}>
+        <StatusBadge order={order} status={order.status} partner={partner} />
         <Row gap={6}>
           {order.speed === 'express' && <Badge label="Express" tone="warning" icon="flash" />}
           {active && (
             <T v="caption" c="textSecondary">
-              {['ready', 'out_for_delivery'].includes(order.status) ? `Delivery ${slotLabel(order.delivery)}` : `Pickup ${slotLabel(order.pickup)}`}
+              {['picked_up', 'processing', 'ready', 'out_for_delivery'].includes(order.status) ? `Delivery ${slotLabel(order.delivery)}` : `Pickup ${slotLabel(order.pickup)}`}
             </T>
           )}
         </Row>
@@ -302,7 +304,7 @@ export function Timeline({ order }: { order: Order }) {
               </Row>
               {current && (
                 <T v="small" c="textSecondary">
-                  {m.customer}
+                  {pilotLabel(order) ?? m.customer}
                 </T>
               )}
             </View>

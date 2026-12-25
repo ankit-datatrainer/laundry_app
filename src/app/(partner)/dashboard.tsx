@@ -11,7 +11,7 @@ import type { Order } from '@/lib/types';
 import { useApp, useCurrentUser, useLaundry, useUnreadCount } from '@/store';
 import { radius, spacing, useTheme } from '@/theme';
 
-const deliveredAt = (o: Order) => o.timeline.find((t) => t.status === 'delivered')?.at ?? o.createdAt;
+const deliveredAt = (o: Order) => o.pilot?.completedAt ?? o.timeline.find((t) => t.status === 'delivered')?.at ?? o.createdAt;
 
 function WeekChart({ orders }: { orders: Order[] }) {
   const { colors } = useTheme();
@@ -19,7 +19,7 @@ function WeekChart({ orders }: { orders: Order[] }) {
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (6 - i));
     const key = toDateKey(d);
-    const cents = orders.filter((o) => o.status === 'delivered' && toDateKey(new Date(deliveredAt(o))) === key).reduce((s, o) => s + partnerPayout(o.pricing), 0);
+    const cents = orders.filter((o) => o.status === 'delivered' && (!o.pilot || o.pilot.completedAt) && toDateKey(new Date(deliveredAt(o))) === key).reduce((s, o) => s + (o.pilot?.partnerCents ?? partnerPayout(o.pricing)), 0);
     return { key, label: dayName(d.getDay()), cents, today: i === 6 };
   });
   const max = Math.max(1, ...days.map((d) => d.cents));
@@ -137,8 +137,8 @@ export default function Dashboard() {
   const working = orders.filter((o) => isActive(o.status) && o.status !== 'placed' && o.status !== 'ready').sort((a, b) => a.createdAt - b.createdAt);
   const ready = orders.filter((o) => o.status === 'ready');
   const todayKey = toDateKey(new Date());
-  const doneToday = orders.filter((o) => o.status === 'delivered' && toDateKey(new Date(deliveredAt(o))) === todayKey);
-  const todayPayout = doneToday.reduce((s, o) => s + partnerPayout(o.pricing), 0);
+  const doneToday = orders.filter((o) => o.status === 'delivered' && (!o.pilot || o.pilot.completedAt) && toDateKey(new Date(deliveredAt(o))) === todayKey);
+  const todayPayout = doneToday.reduce((s, o) => s + (o.pilot?.partnerCents ?? partnerPayout(o.pricing)), 0);
   const open = laundry.acceptingOrders;
 
   return (

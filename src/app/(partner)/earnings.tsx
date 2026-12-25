@@ -13,7 +13,7 @@ import { spacing, useTheme } from '@/theme';
 
 type Period = '7' | '30';
 const DAY = 86400000;
-const deliveredAt = (o: Order) => o.timeline.find((t) => t.status === 'delivered')?.at ?? o.createdAt;
+const deliveredAt = (o: Order) => o.pilot?.completedAt ?? o.timeline.find((t) => t.status === 'delivered')?.at ?? o.createdAt;
 
 function Bars({ days }: { days: { key: string; label: string; cents: number; today: boolean; showLabel: boolean }[] }) {
   const { colors } = useTheme();
@@ -72,16 +72,16 @@ export default function Earnings() {
   const n = period === '7' ? 7 : 30;
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (n - 1)).getTime();
-  const delivered = allOrders.filter((o) => o.laundryId === laundry.id && o.status === 'delivered');
+  const delivered = allOrders.filter((o) => o.laundryId === laundry.id && o.status === 'delivered' && (!o.pilot || o.pilot.completedAt));
   const inPeriod = delivered.filter((o) => deliveredAt(o) >= start).sort((a, b) => deliveredAt(b) - deliveredAt(a));
-  const total = inPeriod.reduce((s, o) => s + partnerPayout(o.pricing), 0);
+  const total = inPeriod.reduce((s, o) => s + (o.pilot?.partnerCents ?? partnerPayout(o.pricing)), 0);
   const gross = inPeriod.reduce((s, o) => s + o.pricing.subtotalCents + o.pricing.expressFeeCents, 0);
   const avg = inPeriod.length ? Math.round(total / inPeriod.length) : 0;
 
   const days = Array.from({ length: n }, (_, i) => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (n - 1 - i));
     const key = toDateKey(d);
-    const cents = inPeriod.filter((o) => toDateKey(new Date(deliveredAt(o))) === key).reduce((s, o) => s + partnerPayout(o.pricing), 0);
+    const cents = inPeriod.filter((o) => toDateKey(new Date(deliveredAt(o))) === key).reduce((s, o) => s + (o.pilot?.partnerCents ?? partnerPayout(o.pricing)), 0);
     const today = i === n - 1;
     return { key, label: n === 7 ? dayName(d.getDay()) : shortDate(d.getTime()), cents, today, showLabel: n === 7 || (n - 1 - i) % 7 === 3 };
   });
@@ -90,7 +90,7 @@ export default function Earnings() {
   const sinceMonday = (now.getDay() + 6) % 7;
   const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday).getTime();
   const pending = delivered.filter((o) => deliveredAt(o) >= weekStart);
-  const pendingCents = pending.reduce((s, o) => s + partnerPayout(o.pricing), 0);
+  const pendingCents = pending.reduce((s, o) => s + (o.pilot?.partnerCents ?? partnerPayout(o.pricing)), 0);
   const payoutDate = shortDate(weekStart + 7 * DAY);
   const rate = Math.round(Business.partnerCommissionRate * 100);
 
@@ -100,7 +100,7 @@ export default function Earnings() {
         Earnings
       </T>
       <T c="textSecondary" style={{ marginTop: 4, marginBottom: spacing.lg }}>
-        What you keep from delivered orders, after the {rate}% commission.
+        What you keep from completed orders, after the {rate}% commission.
       </T>
       <Segmented
         value={period}
@@ -195,7 +195,7 @@ export default function Earnings() {
           ))}
         </Card>
       ) : (
-        <EmptyState icon="wallet-outline" title="No payouts in this period" body="Orders count toward your earnings as soon as they are delivered." />
+        <EmptyState icon="wallet-outline" title="No payouts in this period" body="Pilot orders count toward earnings when customers confirm receipt." />
       )}
     </Screen>
   );

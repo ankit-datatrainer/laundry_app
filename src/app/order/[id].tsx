@@ -6,13 +6,14 @@ import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
 import { carePrefsSummary } from '@/components/CarePrefsEditor';
 import { Monogram } from '@/components/Cover';
+import { PilotPanel } from '@/components/PilotPanel';
 import { StatusBadge, Timeline } from '@/components/domain';
 import { Sheet, confirm, toast } from '@/components/overlays';
 import { TrackingMap, useDriverProgress } from '@/components/TrackingMap';
 import { Avatar, Badge, Button, Card, Divider, EmptyState, Field, Gap, Header, Icon, IconButton, IconName, Notice, OptionCard, PriceRow, RatingInline, Row, Screen, T, Tap } from '@/components/ui';
 import { Brand, Business } from '@/config/brand';
 import { cloud } from '@/lib/cloud';
-import { PAYMENT_META, STATUS_META, addressFull, canCancel, clock, fullDate, isActive, money, qtyLabel, slotLabel } from '@/lib/format';
+import { PAYMENT_META, STATUS_META, pilotLabel, addressFull, canCancel, clock, fullDate, isActive, money, qtyLabel, slotLabel } from '@/lib/format';
 import { startCheckout } from '@/lib/payments';
 import { cloudEnabled } from '@/lib/supabase';
 import type { Order, OrderPayment } from '@/lib/types';
@@ -58,13 +59,15 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
   const meta = STATUS_META[o.status];
   const active = isActive(o.status);
   const { moving, t, etaMin } = useDriverProgress(o);
-  const showDriver = ['driver_to_pickup', 'picked_up', 'out_for_delivery'].includes(o.status);
+  const showDriver = (o.status === 'ready' && o.pilot?.returnAssigned) || (!(o.status === 'picked_up' && o.pilot?.receivedAt) && ['driver_to_pickup', 'picked_up', 'out_for_delivery'].includes(o.status));
+  const received = o.status === 'picked_up' && o.pilot?.receivedAt;
+  const returning = ['ready', 'processing', 'out_for_delivery', 'picked_up'].includes(o.status);
   const delivered = o.timeline.find((x) => x.status === 'delivered');
   const claimOpen = !!delivered && openedAt - delivered.at < Business.claimWindowDays * 86400000;
   const canReport = !o.issue && (active ? o.status !== 'placed' && o.status !== 'awaiting_payment' : o.status === 'delivered' && claimOpen);
   const contact = (kind: 'tel' | 'sms') => Linking.openURL(`${kind}:${o.driver.phone.replace(/\D/g, '')}`).catch(() => toast(`${kind === 'tel' ? 'Calling' : 'Texting'} is not available on this device`, 'info'));
 
-  const headline =
+  const headline = o.pilot ? pilotLabel(o) ?? meta.label :
     o.status === 'driver_to_pickup' ? `Arriving in about ${etaMin} min` : o.status === 'out_for_delivery' ? `Back with you in about ${etaMin} min` : meta.label;
 
   return (
@@ -78,7 +81,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
         />
       }
       footer={
-        o.status === 'delivered' && !o.rated ? (
+        o.status === 'delivered' && o.pilot && !o.pilot.completedAt ? undefined : o.status === 'delivered' && !o.rated ? (
           <Button label={`Rate ${o.laundryName}`} icon="star" onPress={() => router.push({ pathname: '/rate/[id]', params: { id: o.id } })} />
         ) : !active ? (
           <Button
@@ -113,17 +116,18 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
       {/* Status hero */}
       <Animated.View entering={FadeInDown.duration(350)}>
         <Row gap={spacing.sm} style={{ marginBottom: spacing.sm }}>
-          <StatusBadge status={o.status} />
+          <StatusBadge order={o} status={o.status} />
           {o.speed === 'express' && <Badge label="Express" tone="warning" icon="flash" />}
         </Row>
         <T v="display" accessibilityRole="header" accessibilityLiveRegion="polite">
           {headline}
         </T>
         <T c="textSecondary" style={{ marginTop: 4 }}>
-          {o.status === 'cancelled' && o.cancelReason ? `${meta.customer}. Reason: ${o.cancelReason}.` : meta.customer}
+          {received ? 'The laundry has checked in your bags.' : o.status === 'cancelled' && o.cancelReason ? `${meta.customer}. Reason: ${o.cancelReason}.` : meta.customer}
         </T>
       </Animated.View>
 
+      <PilotPanel order={o} role="customer" />
       <Gap />
       {moving ? (
         <TrackingMap order={o} t={t} />
@@ -135,9 +139,9 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
             </View>
             <View style={{ flex: 1 }}>
               <T v="caption" c="textTertiary">
-                {['ready', 'processing'].includes(o.status) ? 'DELIVERY WINDOW' : 'PICKUP WINDOW'}
+                {returning ? 'DELIVERY WINDOW' : 'PICKUP WINDOW'}
               </T>
-              <T v="h3">{slotLabel(['ready', 'processing'].includes(o.status) ? o.delivery : o.pickup)}</T>
+              <T v="h3">{slotLabel(returning ? o.delivery : o.pickup)}</T>
             </View>
           </Card>
         )
@@ -145,6 +149,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
 
       {(o.paymentMode === 'stripe' || o.paymentMode === 'cash') && <PaymentPanel o={o} />}
 
+      {!!o.pilot?.rules && <Notice title="Service rules at booking" text={o.pilot.rules} />}
       {showDriver && (
         <Card style={{ marginTop: spacing.md }}>
           <Row gap={spacing.md}>
@@ -152,7 +157,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
             <View style={{ flex: 1 }}>
               <Row gap={spacing.sm}>
                 <T v="title">{o.driver.name}</T>
-                <RatingInline rating={o.driver.rating} />
+                {o.driver.rating > 0 && <RatingInline rating={o.driver.rating} />}
               </Row>
               <T v="small" c="textSecondary">
                 {o.driver.vehicle} · {o.driver.plate}
@@ -164,7 +169,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
         </Card>
       )}
 
-      {!o.simulated && o.status === 'placed' && (
+      {!cloudEnabled && !o.simulated && o.status === 'placed' && (
         <View style={{ marginTop: spacing.md }}>
           <Notice icon="bulb-outline" tone="info" title="Demo tip" text="This laundry is run by the demo partner account on this device. Sign out and open the Laundry partner demo to accept and progress this order." />
         </View>
@@ -177,7 +182,7 @@ function OrderBody({ o, placed }: { o: Order; placed: boolean }) {
       )}
 
       {/* Weigh-in */}
-      {o.lines.some((l) => l.unit === 'lb') && o.status !== 'cancelled' && o.status !== 'declined' && (
+      {!o.pilot?.proposal && o.lines.some((l) => l.unit === 'lb') && o.status !== 'cancelled' && o.status !== 'declined' && (
         <Card style={{ marginTop: spacing.md }}>
           <Row gap={spacing.md}>
             <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: o.estimated ? colors.muted : colors.successSoft, alignItems: 'center', justifyContent: 'center' }}>

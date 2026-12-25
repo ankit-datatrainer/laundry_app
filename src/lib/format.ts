@@ -1,4 +1,4 @@
-import type { Address, CardBrand, OnlineMethod, OrderStatus, PaymentStatus, ServiceCategory, Slot, Unit } from './types';
+import type { Address, CardBrand, OnlineMethod, Order, OrderStatus, PaymentStatus, ServiceCategory, Slot, Unit } from './types';
 
 export const money = (cents: number) => {
   const neg = cents < 0;
@@ -85,7 +85,7 @@ export const timeAgo = (ts: number) => {
 export const addressLine = (a: Address) => `${a.line1}${a.line2 ? `, ${a.line2}` : ''}`;
 export const addressFull = (a: Address) => `${addressLine(a)}, ${a.city}, ${a.state} ${a.zip}`;
 
-export const turnaroundLabel = (hrs: number) => (hrs <= 12 ? 'Same day' : hrs <= 24 ? '24 hr' : hrs <= 48 ? '48 hr' : `${Math.round(hrs / 24)} days`);
+export const turnaroundLabel = (hrs: number) => (hrs <= 12 ? `${hrs} hr` : hrs <= 24 ? '24 hr' : hrs <= 48 ? '48 hr' : `${Math.round(hrs / 24)} days`);
 
 export const brandLabel: Record<CardBrand, string> = { visa: 'Visa', mastercard: 'Mastercard', amex: 'Amex', discover: 'Discover' };
 
@@ -131,6 +131,16 @@ export const STATUS_META: Record<
 };
 
 export const STATUS_FLOW: OrderStatus[] = ['placed', 'confirmed', 'driver_to_pickup', 'picked_up', 'processing', 'ready', 'out_for_delivery', 'delivered'];
+
+export function pilotLabel({ pilot, status }: Order) {
+  if (!pilot) return;
+  if (status === 'delivered') return pilot.completedAt ? 'Completed' : 'Awaiting receipt';
+  if (status === 'picked_up' && pilot.proposal) return 'Price approval needed';
+  if (status === 'picked_up' && pilot.receivedAt) return 'At laundry';
+  if (status === 'ready' && pilot.returnAssigned) return 'Return assigned';
+}
+
+export const customerPending = (o: Order) => isActive(o.status) || (o.status === 'delivered' && !!o.pilot && !o.pilot.completedAt);
 
 export const isActive = (s: OrderStatus) => s !== 'delivered' && s !== 'cancelled' && s !== 'declined';
 export const canCancel = (s: OrderStatus) => s === 'awaiting_payment' || s === 'placed' || s === 'confirmed';

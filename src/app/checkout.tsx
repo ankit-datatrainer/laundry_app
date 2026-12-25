@@ -10,7 +10,7 @@ import { Sheet, toast } from '@/components/overlays';
 import { Badge, Button, Card, Chip, Divider, EmptyState, Field, Gap, Header, IconName, Notice, OptionCard, PriceRow, Row, Screen, T, Tap, Toggle } from '@/components/ui';
 import { Business, PROMOS } from '@/config/brand';
 import { addressFull, brandLabel, dayName, fromDateKey, money, relativeDay, turnaroundLabel, windowLabel } from '@/lib/format';
-import { loadPaymentConfig } from '@/lib/cloud';
+import { cloud, loadPaymentConfig } from '@/lib/cloud';
 import { startCheckout } from '@/lib/payments';
 import { DaySlots, computePricing, deliverySlots, firstAvailable, pickupSlots } from '@/lib/pricing';
 import type { CarePreferences, PaymentMode, Slot } from '@/lib/types';
@@ -138,7 +138,24 @@ export default function Checkout() {
   const turnaround = laundry ? (speed === 'express' ? laundry.expressHrs : laundry.turnaroundHrs) : 24;
   const pickDays = useMemo(() => (hours ? pickupSlots(hours) : []), [hours]);
   const effectivePickup = pickup ?? firstAvailable(pickDays);
-  const delDays = useMemo(() => (hours && effectivePickup ? deliverySlots(hours, effectivePickup, turnaround) : []), [hours, effectivePickup, turnaround]);
+  const laundryId = laundry?.id;
+  const pickupDate = effectivePickup?.date;
+  const checkCapacity = cloudEnabled && !!laundry?.ownerId;
+  const capacityKey = laundryId + '/' + pickupDate;
+  const [availableDay, setAvailableDay] = useState('');
+  useEffect(() => {
+    if (!checkCapacity || !laundryId || !pickupDate || !laundry?.sameDayLimit) return;
+    let active = true;
+    cloud.sameDayAvailable(laundryId, pickupDate).then(
+      (ok) => { if (active) setAvailableDay(ok ? capacityKey : ''); },
+      () => { if (active) setAvailableDay(''); },
+    );
+    return () => { active = false; };
+  }, [checkCapacity, laundryId, pickupDate, capacityKey, laundry?.sameDayLimit]);
+  const pickupEnd = Number(effectivePickup?.window.slice(6, 8));
+  const allowSameDay = !checkCapacity || (!!laundry?.sameDayLimit && availableDay === capacityKey && pickupEnd <= (laundry.cutoffHour ?? 11));
+  const allDays = useMemo(() => (hours && effectivePickup ? deliverySlots(hours, effectivePickup, turnaround) : []), [hours, effectivePickup, turnaround]);
+  const delDays = allowSameDay ? allDays : allDays.filter((day) => day.date !== pickupDate);
   const deliveryValid = delivery && delDays.some((d) => d.date === delivery.date && d.windows.some((w) => w.window === delivery.window && w.available));
   const effectiveDelivery = deliveryValid ? delivery : firstAvailable(delDays);
 
@@ -151,6 +168,7 @@ export default function Checkout() {
 
   // Fall back to the defaults if the chosen address or card was removed (or one was just added) from another screen.
   const address = user.addresses.find((a) => a.id === addressId) ?? user.addresses.find((a) => a.id === user.defaultAddressId) ?? user.addresses[0];
+  const outside = address && laundry.serviceZips?.length && !laundry.serviceZips.includes(address.zip.slice(0, 5));
   const payment = user.payments.find((p) => p.id === paymentId) ?? user.payments.find((p) => p.id === user.defaultPaymentId) ?? user.payments[0];
   const carePrefs = prefs ?? user.carePrefs;
   const pricing = computePricing({ laundry, lines, speed, tipCents: tip, promoCode: promo, availableCreditCents: useCredit ? user.creditCents : 0, state: address?.state });
@@ -182,6 +200,8 @@ export default function Checkout() {
   const submit = () => {
     setError('');
     if (!address) return setError('Add a pickup address to continue.');
+    if (checkCapacity && laundry.sameDayLimit === undefined) return setError('This laundry needs a booking update. Please contact support.');
+    if (outside) return setError('Choose a pickup address in this laundry’s service area.');
     if (!payMode) return setError(config.cash && !cashAllowed ? `Cash is available for orders up to ${money(config.cashMaxCents)}.` : 'No way to pay is available right now. Please try again later.');
     if (payMode === 'demo' && !payment) return setError('Add a test card to continue.');
     if (!effectivePickup || !effectiveDelivery) return setError('Choose a pickup and delivery window.');
@@ -203,6 +223,7 @@ export default function Checkout() {
       await minDelay;
       if (!res.ok) {
         setBusy(false);
+        if (res.error.includes('Same-day service')) setAvailableDay('');
         return setError(res.error);
       }
       if (res.data.status !== 'awaiting_payment') {
@@ -249,7 +270,7 @@ export default function Checkout() {
           )}
           <Button label={buttonLabel} onPress={submit} loading={busy} icon={payMode === 'cash' ? 'cash-outline' : 'lock-closed'} />
           <T v="caption" c="textTertiary" center>
-            {footnote}
+            {footnote}{hasWeight && cloudEnabled && laundry.ownerId ? ' We’ll ask you to approve any increase before cleaning.' : ''}
           </T>
         </View>
       }>
@@ -272,6 +293,8 @@ export default function Checkout() {
           )}
         </Section>
 
+        {!!outside && <Notice tone="danger" title="Outside pickup area" text={'Choose an address in ' + laundry.serviceZips?.join(', ') + '.'} />}
+        {!!laundry.serviceRules && <Notice title="Service rules" text={laundry.serviceRules} />}
         {laundry.expressAvailable && (
           <Section icon="flash-outline" title="Speed">
             <View style={{ gap: spacing.sm }}>
@@ -288,7 +311,7 @@ export default function Checkout() {
         <Section icon="arrow-down-circle-outline" title="Delivery window">
           <SlotPicker days={delDays} value={effectiveDelivery} onChange={setDelivery} />
           <T v="caption" c="textTertiary">
-            Earliest delivery is {turnaround} hours after pickup. Your driver sends a live ETA before arriving.
+            Allow at least {turnaround} hours after the pickup window ends. {checkCapacity && !allowSameDay ? 'Same-day return is unavailable for this pickup.' : 'Choose an available return window.'}
           </T>
         </Section>
 

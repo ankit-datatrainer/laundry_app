@@ -2,11 +2,13 @@ import { router, useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { Linking, View } from 'react-native';
 
+import { PilotPanel } from '@/components/PilotPanel';
 import { StatusBadge } from '@/components/domain';
 import { confirm, toast } from '@/components/overlays';
 import { Avatar, Badge, Button, Card, Divider, EmptyState, Field, Header, Icon, IconButton, IconName, Notice, PriceRow, Row, Screen, SectionTitle, T } from '@/components/ui';
+import { cloud, friendlyError } from '@/lib/cloud';
 import { Business } from '@/config/brand';
-import { STATUS_FLOW, STATUS_META, addressLine, clock, digits, isActive, money, perUnit, qtyLabel, shortDate, slotLabel, timeAgo } from '@/lib/format';
+import { STATUS_FLOW, STATUS_META, pilotLabel, addressLine, clock, digits, isActive, money, perUnit, qtyLabel, shortDate, slotLabel, timeAgo } from '@/lib/format';
 import { partnerPayout } from '@/lib/pricing';
 import type { CarePreferences, Order, OrderStatus } from '@/lib/types';
 import { PARTNER_NEXT, useApp, useCurrentUser, useOrder } from '@/store';
@@ -88,7 +90,7 @@ function PartnerTimeline({ order }: { order: Order }) {
               </Row>
               {current && (
                 <T v="small" c="textSecondary">
-                  {m.partner}
+                  {pilotLabel(order) ?? m.partner}
                 </T>
               )}
             </View>
@@ -105,6 +107,8 @@ export default function Job() {
   const order = useOrder(id);
   const setStatus = useApp((s) => s.partnerSetStatus);
   const setOrderWeight = useApp((s) => s.setOrderWeight);
+  const sync = useApp((s) => s.sync);
+  const [saving, setSaving] = useState(false);
   const [weight, setWeight] = useState('');
   const [weightError, setWeightError] = useState('');
 
@@ -122,21 +126,35 @@ export default function Job() {
   const estLb = Math.round(lbLines.reduce((s, l) => s + l.qty, 0) * 10) / 10;
   const hasLb = lbLines.length > 0;
   const needsWeight = hasLb && order.estimated;
-  const canWeigh = needsWeight && active && STATUS_FLOW.indexOf(order.status) >= STATUS_FLOW.indexOf('picked_up');
+  const manual = order.pilot && (['confirmed', 'driver_to_pickup', 'ready', 'out_for_delivery'].includes(order.status)
+    || (order.status === 'picked_up' && (!order.pilot.receivedAt || needsWeight)));
+  const canWeigh = (!order.pilot || (order.pilot.receivedAt && !order.pilot.proposal)) && needsWeight && active && STATUS_FLOW.indexOf(order.status) >= STATUS_FLOW.indexOf('picked_up');
   const p = order.pricing;
   const gross = p.subtotalCents + p.expressFeeCents;
-  const payout = partnerPayout(p);
+  const payout = order.pilot?.partnerCents ?? partnerPayout(p);
   const commission = gross - payout;
   const rate = Math.round(Business.partnerCommissionRate * 100);
 
-  const saveWeight = () => {
+  const saveWeight = async () => {
+    if (saving) return false;
     const n = Number(weight.replace(',', '.'));
-    if (!weight.trim() || !Number.isFinite(n) || n <= 0 || n > 500) {
-      setWeightError('Enter the weight from your scale, between 0.1 and 500 lb.');
+    if (!weight.trim() || !Number.isFinite(n) || n < 0.1 || n > 300) {
+      setWeightError('Enter the weight from your scale, between 0.1 and 300 lb.');
       return false;
     }
     const rounded = Math.round(n * 10) / 10;
-    setOrderWeight(order.id, rounded);
+    if (order.pilot) {
+      setSaving(true);
+      try {
+        await cloud.setOrderWeight(order.id, rounded);
+        await sync();
+      } catch (e) {
+        setWeightError(friendlyError(e));
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    } else setOrderWeight(order.id, rounded);
     setWeight('');
     setWeightError('');
     toast(`Weight saved: ${rounded} lb. Customer notified.`);
@@ -163,7 +181,7 @@ export default function Job() {
         toast('Enter the weight first', 'error');
         return;
       }
-      if (!saveWeight()) return;
+      if (!(await saveWeight())) return;
     }
     setStatus(order.id, next.status);
     toast(next.status === 'confirmed' ? `Accepted ${order.number}` : STATUS_META[next.status].partner);
@@ -187,9 +205,10 @@ export default function Job() {
 
   return (
     <Screen
+      keyboard
       header={<Header title={`Order ${order.number}`} subtitle={`Placed ${shortDate(order.createdAt)} at ${clock(order.createdAt)}`} />}
       footer={
-        active && next ? (
+        active && next && !manual ? (
           order.status === 'placed' ? (
             <Row gap={spacing.sm}>
               <Button label="Decline" variant="danger" onPress={decline} style={{ flex: 1 }} />
@@ -201,13 +220,14 @@ export default function Job() {
         ) : undefined
       }>
       <Row gap={spacing.sm} style={{ flexWrap: 'wrap', marginTop: spacing.xs }}>
-        <StatusBadge status={order.status} partner />
+        <StatusBadge order={order} status={order.status} partner />
         {order.speed === 'express' && <Badge label="Express" tone="warning" icon="flash" />}
         <T v="caption" c="textSecondary">
           Updated {timeAgo(order.timeline[order.timeline.length - 1]?.at ?? order.createdAt)}
         </T>
       </Row>
 
+      <PilotPanel order={order} role="partner" />
       {order.paymentMode === 'cash' && order.status !== 'cancelled' && order.status !== 'declined' && (
         <View style={{ marginTop: spacing.md }}>
           <Notice
@@ -233,7 +253,7 @@ export default function Job() {
                 ? `The customer still owes ${money(order.balanceDueCents ?? 0)} after weigh-in. We have asked them to pay; carry on as normal.`
                 : order.paymentStatus === 'paid' || order.paymentStatus === 'partially_refunded'
                   ? `${money(order.amountPaidCents ?? 0)} collected by card or wallet. Nothing to collect at the door.`
-                  : `A hold of ${money(order.amountHeldCents ?? 0)} is on the customer's ${order.paymentLabel}. It is charged automatically ${hasLb ? 'when you save the weight' : 'when you accept the order'}. Nothing to collect at the door.`
+                  : `A hold of ${money(order.amountHeldCents ?? 0)} is on the customer's ${order.paymentLabel}. It is charged automatically ${hasLb ? 'after weigh-in and any required approval' : 'when you accept the order'}. Nothing to collect at the door.`
             }
           />
         </View>
@@ -287,7 +307,7 @@ export default function Job() {
         ))}
       </Card>
 
-      {hasLb && (
+      {hasLb && !order.pilot?.proposal && (
         <>
           <SectionTitle title="Weigh-in" />
           {!order.estimated && order.actualWeightLb !== undefined ? (
@@ -308,7 +328,7 @@ export default function Job() {
                 returnKeyType="done"
                 onSubmitEditing={saveWeight}
               />
-              <Button label="Save weight" variant="secondary" size="md" icon="checkmark" onPress={saveWeight} />
+              <Button label="Save weight" loading={saving} variant="secondary" size="md" icon="checkmark" onPress={saveWeight} />
             </Card>
           ) : (
             <Notice icon="scale-outline" title={`Customer estimate: about ${estLb} lb`} text={active ? 'You will weigh this load once it has been picked up. The price updates to match your scale.' : 'This order was closed before the load was weighed.'} />
@@ -316,6 +336,7 @@ export default function Job() {
         </>
       )}
 
+      {!!order.pilot?.rules && <Notice title="Service rules at booking" text={order.pilot.rules} />}
       <SectionTitle title="Care instructions" />
       <Card style={{ gap: spacing.md }}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
@@ -332,7 +353,7 @@ export default function Job() {
         {p.expressFeeCents > 0 && <PriceRow label="Express fee" value={money(p.expressFeeCents)} />}
         <PriceRow label={`Platform commission (${rate}%)`} value={money(-commission)} />
         <Divider style={{ marginVertical: spacing.sm }} />
-        <PriceRow label={order.estimated ? 'Estimated payout' : 'Your payout'} value={`${order.estimated ? '~' : ''}${money(payout)}`} bold tone="primary" hint={order.status === 'delivered' ? 'Included in your next weekly payout.' : order.status === 'cancelled' || order.status === 'declined' ? 'No payout: this order was not completed.' : 'Paid out after the order is delivered.'} />
+        <PriceRow label={order.estimated ? 'Estimated payout' : 'Your payout'} value={`${order.estimated ? '~' : ''}${money(payout)}`} bold tone="primary" hint={order.status === 'delivered' ? (order.pilot && !order.pilot.completedAt ? 'Waiting for customer receipt confirmation.' : 'Included in your weekly payout estimate.') : order.status === 'cancelled' || order.status === 'declined' ? 'No payout: this order was not completed.' : 'Paid out after the order is delivered.'} />
         <Divider style={{ marginVertical: spacing.sm }} />
         <PriceRow label="Customer tip" value={money(p.tipCents)} hint="100% to driver. Not part of your payout." />
         <PriceRow label="Customer total" value={`${order.estimated ? '~' : ''}${money(p.totalCents)}`} />

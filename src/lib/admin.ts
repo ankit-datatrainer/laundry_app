@@ -142,7 +142,17 @@ export interface Promo {
 
 /* --------------------------------- reads --------------------------------- */
 
+export interface RouteCost {
+  pickup_cents: number;
+  return_cents: number;
+  recorded_at: string;
+}
+
 export const admin = {
+  routeCosts: async (id: string) => must<RouteCost[]>(await db().from('route_costs')
+    .select('pickup_cents,return_cents,recorded_at').eq('order_id', id).order('id', { ascending: false }).limit(5)),
+  saveCosts: async (order_id: string, pickup_cents: number, return_cents: number) =>
+    must(await db().from('route_costs').insert({ order_id, pickup_cents, return_cents })),
   stats: async (): Promise<AdminStats> => {
     const s = await rpc<Row>('admin_stats');
     return { ...(s as AdminStats), avgRating: Number(s.avgRating), daily: s.daily ?? [], topLaundries: s.topLaundries ?? [] };

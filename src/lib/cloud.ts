@@ -71,6 +71,10 @@ export const toLaundry = (r: Row): Laundry => ({
   rating: Number(r.rating),
   reviewCount: r.review_count,
   priceLevel: r.price_level,
+  serviceZips: r.service_zips,
+  serviceRules: r.service_rules,
+  sameDayLimit: r.same_day_limit,
+  cutoffHour: r.cutoff_hour,
   turnaroundHrs: r.turnaround_hrs,
   expressAvailable: r.express_available,
   expressFeeCents: r.express_fee_cents,
@@ -127,6 +131,7 @@ export const toOrder = (r: Row): Order => ({
   timeline: (r.timeline ?? []).map((t: Row) => ({ status: t.status, at: Number(t.at) })),
   createdAt: ms(r.created_at),
   driver: r.driver,
+  pilot: r.pilot ?? undefined,
   rated: r.rated,
   simulated: r.simulated,
   issue: r.issue
@@ -358,6 +363,7 @@ export const cloud = {
       name: 'name', tagline: 'tagline', about: 'about', neighborhood: 'neighborhood', address: 'address', city: 'city', state: 'state', zip: 'zip',
       phone: 'phone', priceLevel: 'price_level', turnaroundHrs: 'turnaround_hrs', expressAvailable: 'express_available', expressFeeCents: 'express_fee_cents',
       expressHrs: 'express_hrs', minOrderCents: 'min_order_cents', deliveryFeeCents: 'delivery_fee_cents', freeDeliveryOverCents: 'free_delivery_over_cents',
+      serviceZips: 'service_zips', serviceRules: 'service_rules', sameDayLimit: 'same_day_limit', cutoffHour: 'cutoff_hour',
       tags: 'tags', eco: 'eco', acceptingOrders: 'accepting_orders', hours: 'hours', cover: 'cover',
     };
     const row: Row = {};
@@ -372,6 +378,8 @@ export const cloud = {
       }),
     ),
   deleteService: (id: string) => run(db().from('services').delete().eq('id', id)),
+  sameDayAvailable: (id: string, date: string) => rpc<boolean>('same_day_available', { p_laundry: id, p_date: date }),
+  pilotStep: (id: string, action: string, data: Row) => rpc('pilot_step', { p_id: id, p_action: action, p_data: data }),
   setOrderStatus: (id: string, status: OrderStatus) => rpc('set_order_status', { p_order_id: id, p_status: status }),
   setOrderWeight: (id: string, weight: number) => rpc('set_order_weight', { p_order_id: id, p_weight: weight }),
   replyToReview: (id: string, text: string) => rpc('reply_to_review', { p_review_id: id, p_text: text }),

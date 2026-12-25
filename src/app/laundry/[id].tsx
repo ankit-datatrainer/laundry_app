@@ -281,6 +281,8 @@ export default function LaundryDetail() {
             </View>
           ))}
 
+          {!!laundry.serviceZips?.length && <T c="textSecondary">Pickup ZIP codes · {laundry.serviceZips.join(', ')}</T>}
+          {!!laundry.serviceRules && <><SectionTitle title="Service rules" /><T c="textSecondary">{laundry.serviceRules}</T></>}
           <SectionTitle title="About" />
           <T c="textSecondary">{laundry.about}</T>
           <Row gap={spacing.sm} style={{ marginTop: spacing.md, flexWrap: 'wrap' }}>

@@ -8,7 +8,7 @@ Customers can pay online with Stripe (credit and debit cards, Apple Pay, Google 
 | --- | --- | --- |
 | Checkout | The order is saved as **Waiting for payment** and the customer pays on Stripe's secure page. Stripe places a **hold** for the estimate; nothing is charged yet. | The order goes straight to the laundry. |
 | Laundry sees the order | Only after the hold is in place. | Straight away. |
-| Price is final | After the laundry **weighs** a wash-and-fold order, or **confirms** an itemised order, the server captures the final amount and releases the rest of the hold. If the load weighs more than the estimate, the difference is charged to the same card or wallet. If that charge fails, the customer sees **Balance due** and pays it in the app. | The driver collects the final total at delivery. The partner app asks the driver to confirm the cash before marking the order delivered. |
+| Price is final | After the laundry **weighs** a wash-and-fold order, or **confirms** an itemised order, the server captures the final amount and releases the rest of the hold. For new partner orders with the pilot migration, a higher total stays pending until the customer approves it. After approval the difference is charged to the same card or wallet. If that charge fails, the customer sees **Balance due** and pays it in the app. | The driver collects the final total at delivery. The partner app asks the driver to confirm the cash before marking the order delivered. |
 | Cancelled before pickup | The hold is released. The customer pays nothing. | Nothing is due. |
 | Tip after delivery | Charged to the same card or wallet. | Given in cash (the in-app tip is hidden). |
 | Refunds | Admins refund any amount to the card from the order page. A refund is never charged back later. | Handled outside the app. |
@@ -75,7 +75,7 @@ A full test, about 10 minutes:
 
 1. As a customer, book from any laundry, choose **Pay online**, pay with `4242 4242 4242 4242`. You come back to the order: **Order placed**, payment **Hold placed**.
 2. In Stripe > **Payments** you see the payment as **Uncaptured**.
-3. As the laundry partner (or with a demo laundry, just wait), accept the order, mark pickup, and save a weight. The order shows **Paid** with the final amount, and Stripe shows it captured (plus a second small charge if it weighed more).
+3. As the laundry partner (or with a demo laundry, just wait), accept the order, dispatch a driver, verify pickup and laundry receipt, then save a weight. If the price increases, approve it from the customer account. The order shows **Paid** with the final amount, and Stripe shows it captured (plus a second small charge if it weighed more).
 4. Book again and cancel before pickup: the hold is released (**Canceled** in Stripe).
 5. As the admin, open a paid order and use **Refund to card**.
 6. Book with **Cash on delivery** and walk it through to delivered.

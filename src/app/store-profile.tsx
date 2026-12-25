@@ -23,6 +23,10 @@ export default function StoreProfile() {
   const updateLaundry = useApp((s) => s.updateLaundry);
 
   const [f, setF] = useState({
+    zips: laundry?.serviceZips?.join(', ') ?? '',
+    rules: laundry?.serviceRules ?? '',
+    limit: String(laundry?.sameDayLimit ?? 0),
+    cutoff: String(laundry?.cutoffHour ?? 11),
     name: laundry?.name ?? '',
     tagline: laundry?.tagline ?? '',
     about: laundry?.about ?? '',
@@ -52,6 +56,10 @@ export default function StoreProfile() {
 
   const save = () => {
     const e: Record<string, string> = {};
+    const zips = [...new Set(f.zips.split(/[,\s]+/).filter(Boolean))];
+    if (zips.some((zip) => !/^\d{5}$/.test(zip))) e.zips = 'Use five-digit ZIP codes separated by commas.';
+    if (!/^\d{1,3}$/.test(f.limit) || Number(f.limit) > 500) e.limit = 'Enter a daily limit from 0 to 500.';
+    if (!/^\d{1,2}$/.test(f.cutoff) || Number(f.cutoff) < 9 || Number(f.cutoff) > 19) e.cutoff = 'Enter an hour from 9 to 19.';
     const min = toCents(f.minOrder);
     const fee = toCents(f.deliveryFee);
     const free = toCents(f.freeOver);
@@ -68,6 +76,10 @@ export default function StoreProfile() {
     if (Object.keys(e).length) return toast('Check the highlighted fields', 'error');
     const tags = laundry.tags.filter((t) => t !== 'Express available' && t !== 'Eco friendly');
     updateLaundry(laundry.id, {
+      serviceRules: f.rules.trim(),
+      serviceZips: zips,
+      sameDayLimit: Number(f.limit),
+      cutoffHour: Number(f.cutoff),
       name: f.name.trim(),
       tagline: f.tagline.trim(),
       about: f.about.trim(),
@@ -107,11 +119,19 @@ export default function StoreProfile() {
         <Field label="Business phone" icon="call-outline" value={f.phone} onChangeText={set('phone')} keyboardType="phone-pad" error={errors.phone} />
       </View>
 
+      <SectionTitle title="Service area and rules" />
+      <View style={{ gap: spacing.md }}>
+        <Field label="Pickup ZIP codes" value={f.zips} onChangeText={set('zips')} hint="Separate with commas. Leave blank to accept all ZIP codes." error={errors.zips} />
+        <Field label="Service rules" value={f.rules} onChangeText={set('rules')} multiline maxLength={600} hint="Explain minimums, delicate items, stains and exclusions." />
+        <Field label="Same-day orders per day" value={f.limit} onChangeText={set('limit')} keyboardType="number-pad" error={errors.limit} hint="0 turns off same-day returns. Set a limit only when routes and staffing are confirmed." />
+        <Field label="Latest pickup end hour" value={f.cutoff} onChangeText={set('cutoff')} keyboardType="number-pad" error={errors.cutoff} hint="For same-day returns, use local 24-hour time. Enter 13 for 1 PM." />
+      </View>
+
       <SectionTitle title="Turnaround" />
       <View style={{ gap: spacing.md }}>
         <Row gap={spacing.sm} style={{ flexWrap: 'wrap' }}>
           {[
-            [12, 'Same day'],
+            [12, '12 hours'],
             [24, 'Next day (24 hr)'],
             [48, 'Two days (48 hr)'],
             [72, 'Three days'],
